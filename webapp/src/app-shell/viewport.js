@@ -161,7 +161,15 @@ export function recallDiffViewport(host, path) {
 export function restoreRememberedViewport(host, path, openResult) {
   const stored = recallDiffViewport(host, path);
   if (!stored) return;
-  const apply = () => applyDiffViewportState(host, stored);
+  // Only apply if the viewer actually landed on `path`. An
+  // open that failed, or was superseded by a newer one, leaves
+  // a different file in the slot, and this file's offsets
+  // would be written onto it.
+  const apply = () => {
+    const viewer = host.shadowRoot?.querySelector('aic-diff-viewer');
+    if (viewer?._file?.path !== path) return;
+    applyDiffViewportState(host, stored);
+  };
   if (openResult && typeof openResult.then === 'function') {
     openResult.then(apply);
   } else {

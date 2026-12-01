@@ -14,7 +14,10 @@ import { toRepoPath } from '../repo-path.js';
 import { viewerForPath } from '../viewer-routing.js';
 import { dockedPanelRight, syncQuestionDock } from './dialog.js';
 import { reportViewerFile } from './viewer-framing.js';
-import { rememberDiffViewport } from './viewport.js';
+import {
+  rememberDiffViewport,
+  restoreRememberedViewport,
+} from './viewport.js';
 
 /**
  * Route a `navigate-file` event to the appropriate viewer
@@ -121,11 +124,19 @@ export function onNavigateFile(host, event) {
         ? host.shadowRoot?.querySelector('aic-svg-viewer')
         : host.shadowRoot?.querySelector('aic-diff-viewer');
     if (!viewer) return;
-    viewer.openFile({
+    const result = viewer.openFile({
       path,
       line: detail.line,
       searchText: detail.searchText,
     });
+    // Return to where the user left this file. Skipped when
+    // the event carries its own scroll target (edit anchor,
+    // search hit, LSP jump) — that target is the point of the
+    // navigation — and on `_refresh`, where doReopenLastFile
+    // restores from localStorage instead.
+    if (target === 'diff' && !hasScrollHint && !detail._refresh) {
+      restoreRememberedViewport(host, path, result);
+    }
   });
 }
 

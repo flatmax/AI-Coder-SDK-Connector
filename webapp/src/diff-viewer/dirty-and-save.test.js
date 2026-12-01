@@ -389,3 +389,93 @@ describe('DiffViewer relayout', () => {
     expect(editor.layout).toHaveBeenCalledOnce();
   });
 });
+// ---------------------------------------------------------------------------
+// Live reload on disk writes
+// ---------------------------------------------------------------------------
+
+describe('DiffViewer reload on files-modified', () => {
+  const flush = async (el) => {
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    await settle(el);
+  };
+  // The mock never computes a diff; fire the event the real
+  // editor emits after a model swap so the restore can run.
+  const fireDiffReady = async (el) => {
+    for (const cb of el._editor?._updateDiffListeners || []) cb();
+    await new Promise((r) => requestAnimationFrame(() => r()));
+    await flush(el);
+  };
+
+  async function openAt(path, versionRef) {
+    setFakeRpc({
+      'Repo.get_file_content': vi.fn(async (p, ref) =>
+        `${ref === 'HEAD' ? 'HEAD' : 'WORK'}:${p}:v${versionRef.v}`),
+    });
+    const el = mountViewer();
+    await settle(el);
+    await el.openFile({ path });
+    await settle(el);
+    return el;
+  }
+
+  it('reloads the open file when an agent write names it', async () => {
+    const ver = { v: 1 };
+    const el = await openAt('docs/a.md', ver);
+    ver.v = 2;
+    window.dispatchEvent(new CustomEvent('files-modified', {
+      detail: { paths: ['docs/a.md'] },
+    }));
+    await flush(el);
+    expect(el._file.modified).toContain('v2');
+  });
+
+  it('ignores writes to other files', async () => {
+    const ver = { v: 1 };
+    const el = await openAt('docs/a.md', ver);
+    ver.v = 2;
+    window.dispatchEvent(new CustomEvent('files-modified', {
+      detail: { paths: ['docs/b.md'] },
+    }));
+    await flush(el);
+    expect(el._file.modified).toContain('v1');
+  });
+
+  it('keeps the editor scroll and cursor across the reload', async () => {
+    const ver = { v: 1 };
+    const el = await openAt('src/a.py', ver);
+    const ed = el._getModifiedEditor();
+    ed.setScrollTop(640);
+    ed.setPosition({ lineNumber: 33, column: 4 });
+    ver.v = 2;
+    const pending = el.refreshActiveFile();
+    await flush(el);
+    // What a fresh Monaco model does to the view.
+    ed.setScrollTop(0);
+    ed.setPosition({ lineNumber: 1, column: 1 });
+    await fireDiffReady(el);
+    await pending;
+    expect(el._file.modified).toContain('v2');
+    expect(ed.getScrollTop()).toBe(640);
+    expect(ed.getPosition()).toEqual({ lineNumber: 33, column: 4 });
+  });
+
+  it('does not overwrite unsaved edits', async () => {
+    const ver = { v: 1 };
+    const el = await openAt('src/a.py', ver);
+    el._file = { ...el._file, modified: 'user typing' };
+    ver.v = 2;
+    await el.refreshActiveFile();
+    await settle(el);
+    expect(el._file.modified).toBe('user typing');
+  });
+
+  it('unchanged content leaves the editor alone', async () => {
+    const ver = { v: 1 };
+    const el = await openAt('src/a.py', ver);
+    const models = el._editor.setModel.mock.calls.length;
+    await el.refreshActiveFile();
+    await settle(el);
+    expect(el._editor.setModel.mock.calls.length).toBe(models);
+  });
+});

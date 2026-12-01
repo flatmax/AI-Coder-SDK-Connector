@@ -424,7 +424,9 @@ describe('AppShell viewer routing and navigation', () => {
       const restorePreviewScrollTop = vi.fn();
       diff.setPreviewMode = setPreviewMode;
       diff.restorePreviewScrollTop = restorePreviewScrollTop;
-      diff.openFile = vi.fn(async () => {});
+      diff.openFile = vi.fn(async ({ path }) => {
+        diff._file = { ...diff._file, path };
+      });
       diff._waitForDiffReady = () => Promise.resolve();
       // Alt+Left walks back to the markdown node.
       shell._altArrowPending = 'docs/guide.md';
@@ -442,6 +444,68 @@ describe('AppShell viewer routing and navigation', () => {
       // the split layout the offsets were captured in.
       expect(setPreviewMode).toHaveBeenCalledWith(true);
       expect(restorePreviewScrollTop).toHaveBeenCalledWith(275);
+    });
+
+    it('picker navigation back to a file restores its scroll', async () => {
+      // The picker dispatches plain navigate-file. Capture
+      // already happened on that route; restore did not, so
+      // returning to a file via the picker landed at the top.
+      const shell = mountShell();
+      await settle(shell);
+      const diff = shell.shadowRoot.querySelector('aic-diff-viewer');
+      const setScrollTop = vi.fn();
+      const openFile = vi.fn(async ({ path }) => {
+        diff._file = { ...diff._file, path };
+      });
+      const seed = (path, scrollTop) => {
+        stubViewportState(diff, { path, scrollTop, lineNumber: 40 });
+        const ed = diff._getModifiedEditor();
+        ed.setScrollTop = setScrollTop;
+        diff._getModifiedEditor = () => ed;
+        diff.openFile = openFile;
+        diff._waitForDiffReady = () => Promise.resolve();
+      };
+      seed('src/a.py', 900);
+      window.dispatchEvent(new CustomEvent('navigate-file', {
+        detail: { path: 'src/b.py' },
+      }));
+      await settle(shell);
+      seed('src/b.py', 0);
+      setScrollTop.mockClear();
+      window.dispatchEvent(new CustomEvent('navigate-file', {
+        detail: { path: 'src/a.py' },
+      }));
+      await settle(shell);
+      await new Promise((r) => requestAnimationFrame(() => r()));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(setScrollTop).toHaveBeenCalledWith(900);
+    });
+
+    it('navigate-file with an explicit line does not restore remembered scroll', async () => {
+      const shell = mountShell();
+      await settle(shell);
+      const diff = shell.shadowRoot.querySelector('aic-diff-viewer');
+      stubViewportState(diff, { path: 'src/a.py', scrollTop: 900 });
+      window.dispatchEvent(new CustomEvent('navigate-file', {
+        detail: { path: 'src/b.py' },
+      }));
+      await settle(shell);
+      const setScrollTop = vi.fn();
+      stubViewportState(diff, { path: 'src/b.py' });
+      const ed = diff._getModifiedEditor();
+      ed.setScrollTop = setScrollTop;
+      diff._getModifiedEditor = () => ed;
+      diff.openFile = vi.fn(async ({ path }) => {
+        diff._file = { ...diff._file, path };
+      });
+      diff._waitForDiffReady = () => Promise.resolve();
+      window.dispatchEvent(new CustomEvent('navigate-file', {
+        detail: { path: 'src/a.py', line: 12 },
+      }));
+      await settle(shell);
+      await new Promise((r) => requestAnimationFrame(() => r()));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(setScrollTop).not.toHaveBeenCalled();
     });
 
     it('viewport memory is bounded and evicts least-recently-touched', async () => {
