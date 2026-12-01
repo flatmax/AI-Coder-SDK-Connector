@@ -1147,6 +1147,44 @@ export function onTranscript(panel, event) {
   const cursor = before.length + insertion.length;
   ta.setSelectionRange(cursor, cursor);
   ta.dispatchEvent(new Event('input', { bubbles: true }));
+  // Assigning `value` from script does not scroll the textarea the way
+  // typing does, so once the box hits its max height dictation would run
+  // off the bottom unseen. Follow the caret — wherever the user put it,
+  // not the end of the text — after the input handler has resized.
+  scrollCaretIntoView(ta);
+}
+
+/**
+ * Scroll a textarea so its caret line is visible, moving only as far as
+ * needed. The caret's offset is measured by laying out just the text before
+ * it in the same box (same width, so the same wrapping) and reading
+ * `scrollHeight`; the height is pinned to zero during the measurement so
+ * `scrollHeight` reports the content rather than the box. All synchronous,
+ * so nothing of the swap is ever painted.
+ */
+export function scrollCaretIntoView(ta) {
+  const { value, selectionStart, selectionEnd, selectionDirection } = ta;
+  if (ta.scrollHeight <= ta.clientHeight) return;
+  const viewHeight = ta.clientHeight;
+  const savedHeight = ta.style.height;
+  const savedScroll = ta.scrollTop;
+  ta.style.height = '0px';
+  ta.value = value.slice(0, selectionEnd);
+  const caretBottom = ta.scrollHeight;
+  ta.value = value;
+  ta.style.height = savedHeight;
+  ta.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+  const style = getComputedStyle(ta);
+  const lineHeight =
+    parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2 || 20;
+  const padBottom = parseFloat(style.paddingBottom) || 0;
+  let top = savedScroll;
+  if (caretBottom > top + viewHeight) {
+    top = caretBottom - viewHeight;
+  } else if (caretBottom - padBottom - lineHeight < top) {
+    top = Math.max(0, caretBottom - padBottom - lineHeight);
+  }
+  ta.scrollTop = top;
 }
 
 /**
