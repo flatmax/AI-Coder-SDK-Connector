@@ -310,7 +310,9 @@ All toolbar-level actions are accessible only via keyboard. Element-level shortc
 ### Agent Edits
 - The agent edits SVG files through its own `Edit` / `Write` tools, as text — the viewer takes no part in applying them
 - The `PostToolUse` hook's files-modified broadcast triggers refresh, which updates the SVG viewer's content if the file is open
-- A user's unsaved handle-drag edits are lost by that refresh, the same as in the diff viewer's no-cache policy — the file on disk is authoritative
+- A file with unsaved handle-drag edits is skipped by that refresh — the user's edits win until they save or discard
+- The refresh keeps the active file's pan/zoom: the viewBox is captured before re-injection and reapplied after, since rebuilding the editors otherwise fits content and snaps the view out on every write
+- A refresh that finds every open file unchanged on disk does nothing, so repeated pushes don't rebuild the panes
 ## Context Menu
 Right-clicking on the right (editable) panel opens a context menu. Some actions are always visible; alignment and snap-to-axis are gated on the current selection so the menu shows only what's actionable.
 | Action | Visibility | Description |

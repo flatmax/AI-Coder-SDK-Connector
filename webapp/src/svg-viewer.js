@@ -581,6 +581,14 @@ export class SvgViewer extends LitElement {
   }
 
   async refreshOpenFiles() {
+    // Keep the user's framing across the reload. Re-injection
+    // rebuilds both SvgEditors, and a fresh editor fits content —
+    // so without this every agent write to the SVG on screen
+    // snapped the zoom back out.
+    const activePath =
+      this._activeIndex >= 0 ? this._files[this._activeIndex]?.path : null;
+    const viewBox = activePath ? this.getActiveViewBox() : null;
+    let changed = false;
     const paths = this._files.map((f) => f.path);
     for (const path of paths) {
       const file = this._files.find((f) => f.path === path);
@@ -602,16 +610,35 @@ export class SvgViewer extends LitElement {
         );
         continue;
       }
+      // Edited while the fetch was in flight — theirs wins.
+      if (this._isDirty(file)) continue;
+      if (
+        file.original === fetched.original
+        && file.modified === fetched.modified
+        && !!file.isNew === !!fetched.isNew
+      ) {
+        continue;
+      }
       file.original = fetched.original;
       file.modified = fetched.modified;
       file.savedContent = fetched.modified;
       file.isNew = fetched.isNew;
+      changed = true;
     }
+    // Nothing on disk moved: leave the panes alone. Re-injecting
+    // identical content would still rebuild the editors.
+    if (!changed) return;
     // Force re-injection by clearing last-content cache.
     this._lastLeftContent = null;
     this._lastRightContent = null;
     this._recomputeDirtyCount();
     this.requestUpdate();
+    await this.updateComplete;
+    const nowActive =
+      this._activeIndex >= 0 ? this._files[this._activeIndex]?.path : null;
+    if (viewBox && nowActive === activePath) {
+      this.setActiveViewBox(viewBox);
+    }
   }
 
   /**
