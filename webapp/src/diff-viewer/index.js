@@ -93,6 +93,7 @@ import {
 import {
   scrollToLine,
   scrollToSearchText,
+  waitForDiffReady,
 } from './diff-ready.js';
 import {
   currentPanelLabels,
@@ -203,6 +204,7 @@ export class DiffViewer extends LitElement {
 
     // Bound handlers — same binding for add/remove.
     this._onKeyDown = this._onKeyDown.bind(this);
+    this._onFilesModified = this._onFilesModified.bind(this);
     this._onContentChange = this._onContentChange.bind(this);
     this._onHeadMutation = this._onHeadMutation.bind(this);
     this._onEditorScroll = this._onEditorScroll.bind(this);
@@ -219,10 +221,16 @@ export class DiffViewer extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     document.addEventListener('keydown', this._onKeyDown);
+    // Writes to disk while a file is open — the agent's Edit/Write
+    // (pushed per tool call by the PostToolUse hook, mid-turn),
+    // commits, resets, collaborator saves. Without this the viewer
+    // only caught up at the end of the agent's turn.
+    window.addEventListener('files-modified', this._onFilesModified);
   }
 
   disconnectedCallback() {
     document.removeEventListener('keydown', this._onKeyDown);
+    window.removeEventListener('files-modified', this._onFilesModified);
     disposeStyleObserver(this);
     disposeEditor(this);
     if (this._highlightTimer) {
@@ -324,23 +332,31 @@ export class DiffViewer extends LitElement {
   }
 
   /**
-   * Refetch the active file's content. Unsaved edits
-   * are discarded (same policy as cross-file switches).
+   * Refetch the active file's content from disk, keeping the
+   * user's place: editor scroll, cursor and — for markdown/TeX —
+   * the preview pane's scroll all survive the reload.
+   *
+   * A buffer with unsaved edits is left alone. This runs on every
+   * write the agent makes, mid-turn, and discarding what the user
+   * typed because some tool touched the file would be data loss
+   * with no undo. The toast says the disk moved underneath them.
+   *
+   * Content identical to what is shown is a no-op, so the
+   * repeated refreshes (per-write push, then end of turn) cost a
+   * fetch and nothing visible.
    */
   async refreshActiveFile() {
     if (this._file === null || this._file.isVirtual) return;
     if (this._virtualComparison !== null) return;
     const path = this._file.path;
-    // Capture preview state before the refetch so we can
-    // re-render the preview and restore the user's scroll
-    // position once the new on-disk content lands. Without
-    // this, an external edit (LLM write, commit, revert)
-    // refreshes the editor buffer but leaves the preview
-    // pane showing the stale render.
-    const wasPreviewOpen = this.isPreviewOpen();
-    const previewScrollTop = wasPreviewOpen
-      ? this.getPreviewScrollTop()
-      : 0;
+    if (isDirty(this._file)) {
+      this._emitToast(
+        `${toRepoPath(path)} changed on disk; not reloaded because `
+          + 'you have unsaved edits',
+        'warning',
+      );
+      return;
+    }
     this._openingGeneration += 1;
     const myGeneration = this._openingGeneration;
     const fetched = await fetchFileContent(path);
@@ -358,6 +374,30 @@ export class DiffViewer extends LitElement {
       );
       return;
     }
+    // The user may have typed while the fetch was in flight.
+    if (this._file === null || this._file.path !== path) return;
+    if (isDirty(this._file)) return;
+    if (
+      fetched.original === this._file.original
+      && fetched.modified === this._file.modified
+      && !!fetched.isNew === !!this._file.isNew
+    ) {
+      return;
+    }
+    // Capture the viewport before the model swap — swapModel
+    // builds fresh Monaco models, which start at the top.
+    const editor = this._getModifiedEditor();
+    const view = editor
+      ? {
+          scrollTop: editor.getScrollTop?.() || 0,
+          scrollLeft: editor.getScrollLeft?.() || 0,
+          position: editor.getPosition?.() || null,
+        }
+      : null;
+    const wasPreviewOpen = this.isPreviewOpen();
+    const previewScrollTop = wasPreviewOpen
+      ? this.getPreviewScrollTop()
+      : 0;
     this._file = {
       path,
       original: fetched.original,
@@ -369,29 +409,57 @@ export class DiffViewer extends LitElement {
     this._showEditor();
     this._recomputeDirty();
 
+    // Restore after the diff settles: Monaco's layout pass
+    // after a model swap overwrites any scroll written earlier.
+    // Editor first, then the preview — the editor's scroll
+    // handler drives the preview through scroll sync, and the
+    // preview's own saved offset should be the last word.
+    await this._waitForDiffReady();
+    if (myGeneration !== this._openingGeneration) return;
+    if (this._file === null || this._file.path !== path) return;
+    const after = this._getModifiedEditor();
+    if (view && after) {
+      try {
+        if (view.position) after.setPosition?.(view.position);
+        after.setScrollTop?.(view.scrollTop);
+        after.setScrollLeft?.(view.scrollLeft);
+      } catch (_) {}
+    }
     // Re-render the preview from the freshly-fetched content
     // when preview mode is active and the file is still
     // previewable. _showEditor only rebuilds the Monaco
     // editor; the preview pane is written directly (not via
     // Lit) so it has to be refreshed explicitly.
-    if (
-      wasPreviewOpen &&
-      this._file !== null &&
-      isPreviewableFile(this._file)
-    ) {
-      this.updateComplete.then(() => {
-        if (isTexFile(this._file)) {
-          // TeX re-compiles from the new source; its own
-          // async path repaints the pane on completion.
-          this._compileTex(this._file);
-        } else {
-          this._updatePreview(this._file.modified);
-        }
-        if (previewScrollTop > 0) {
-          this.restorePreviewScrollTop(previewScrollTop);
-        }
-      });
+    if (wasPreviewOpen && isPreviewableFile(this._file)) {
+      if (isTexFile(this._file)) {
+        // TeX re-compiles from the new source; its own
+        // async path repaints the pane on completion.
+        this._compileTex(this._file);
+      } else {
+        this._updatePreview(this._file.modified);
+      }
+      if (previewScrollTop > 0) {
+        this.restorePreviewScrollTop(previewScrollTop);
+      }
     }
+  }
+
+  /**
+   * `files-modified` window event. Refresh when the open file is
+   * among the written paths; an empty list means "something
+   * changed, unspecified" (commits, resets), which can move HEAD
+   * under the diff, so refresh then too.
+   */
+  _onFilesModified(event) {
+    if (this._file === null || this._file.isVirtual) return;
+    const paths = event?.detail?.paths;
+    if (Array.isArray(paths) && paths.length > 0) {
+      const open = toRepoPath(this._file.path);
+      if (!paths.some((p) => toRepoPath(p) === open)) return;
+    }
+    this.refreshActiveFile().catch((err) => {
+      console.warn('[diff-viewer] refresh failed', err);
+    });
   }
 
   async refreshOpenFiles() {
@@ -552,6 +620,10 @@ export class DiffViewer extends LitElement {
   _updatePreview(content) { updatePreview(this, content); }
   _compileTex(file) { return compileTex(this, file); }
   _scrollToLine(line) { scrollToLine(this, line); }
+  // Viewport restore in the app shell awaits this before writing
+  // scroll offsets. Lost in the module split; without it the shell
+  // fell back to writing scroll immediately, before the diff pass.
+  _waitForDiffReady() { return waitForDiffReady(this); }
   _scrollToSearchText(text) { scrollToSearchText(this, text); }
   _dispatchActiveFileChanged() { dispatchActiveFileChanged(this); }
   async _saveFile(path) { return saveFile(this, path); }

@@ -450,6 +450,15 @@ never a dismiss (see [permission-dialog.md](permission-dialog.md)).
 - A URL in the input is just text. There are no URL chips, no fetch button, no per-turn include/exclude checkboxes, and no URL modal
 - The agent fetches what it needs with its own web tools, gated by the permission dialog like any other tool call, and the fetch appears in the transcript as a tool card
 - This is a real loss of control surface and worth naming: the user can no longer curate a URL set across turns. What they get instead is a fetch they can see, deny, and read the result of
+## Session Title
+
+The current session's title (the CLI's generated one until renamed) is the Main tab's label, in place of "Main". It is not in the action bar: there it crowded the session group's controls, and the tab already names the conversation — a named Main reads as the parent of the agent tabs beside it.
+
+- The label is capped at about an agent tab's width and truncated with an ellipsis, so a long title cannot crowd a strip full of agents. The tooltip carries the whole title, the tag, and how to rename
+- "Main" while the session has no ID or no title yet
+- Double-click, or F2 with the tab focused, renames in place via `history_rename`. The input is drawn in the tab's place rather than inside it — an input in a button is invalid and loses its keys. A single click still just selects the tab
+- It re-reads the label on connect, on resume/fork/new, and after a turn only while untitled; renames from anywhere arrive as `session-labelled`
+
 ## Action Bar
 
 Two visual groups separated by a thin vertical divider:
@@ -458,7 +467,6 @@ Two visual groups separated by a thin vertical divider:
 - Session group — new session, open history browser (hidden in file search mode, and on any tab but the live conversation: a subagent transcript and a historical archive have no session of their own to restart, so ✨ there would restart the one behind the tab being read)
   - ✨ calls `new_session` and clears nothing locally. The server broadcasts `sessionChanged` with an empty message list and the panel acts on that, so the client that started the session and the clients merely watching it take one path. It is disabled while a turn is streaming because the server refuses mid-turn, and a button whose only outcome is a refusal it could have predicted is noise. Two refusals still reach the user as toasts: `turn_in_progress` (the turn started underneath the click) and `restricted` (the call is the host's — it discards the context every client is looking at)
   - 📜 stays live while a turn streams. Browsing is a pure read of the mirrored transcript; it is *resuming* from inside the browser that the engine refuses mid-turn
-  - The session title chip — the current session's title (the CLI's generated one until renamed), with its tag. Click to rename in place via `history_rename`; absent until the session has an ID. It re-reads the label on connect, on resume/fork/new, and after a turn only while untitled; renames from anywhere arrive as `session-labelled`
   - The engine chip — which engine is answering. Present only when more than one engine is mountable, and it opens the engine notice rather than acting directly. See § Engine Indicator and Notice
 
 Git action buttons (copy diff, commit, reset) and the review toggle live in the file picker's top toolbar, alongside the sort glyphs and Settings button. They are not in the chat action bar. See [file-picker.md](file-picker.md).
@@ -774,7 +782,7 @@ the UI in two places that must be got right:
 | `paste-to-prompt` | Outward (bubbles) | Carries message text to insert into chat input |
 | `load-diff-panel` | Outward (bubbles) | Load content in diff viewer left or right panel |
 | `view-subagents-requested` | Outward (bubbles, composed) | Carries `{agents: [{agent_id, label}], session_id}` to the chat panel's tab strip, which reads the transcript and opens a read-only tab |
-| `session-labelled` | Inward (`window`) | Re-dispatched by the shell from the `sessionLabelled` broadcast (`{session_id, title, tag}`); patches the matching row. The chat panel's title chip listens to it too |
+| `session-labelled` | Inward (`window`) | Re-dispatched by the shell from the `sessionLabelled` broadcast (`{session_id, title, tag}`); patches the matching row. The chat panel's Main tab label listens to it too |
 | `session-deleted` | Inward (`window`) | Re-dispatched by the shell from the `sessionDeleted` broadcast; drops the row, its search hits, its subagent listing, and the preview if that session was the one selected |
 | `open-history` | Inward (`window`) | Opens the browser on behalf of another surface. The only inward window event on the panel that does not come from the server: the Settings tab's session-storage figure argues for deleting sessions and links here, because deletion belongs beside the transcript being deleted rather than behind a settings button ([settings.md § Session Controls](settings.md)). It opens; it does not toggle — a second request from a surface that cannot see the browser must not close it |
 

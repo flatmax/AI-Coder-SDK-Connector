@@ -1503,3 +1503,38 @@ describe('SvgViewer export as PowerPoint', () => {
     });
   });
 });
+
+describe('SvgViewer refresh keeps the view', () => {
+  it('restores the zoom/pan after reloading changed content', async () => {
+    let version = 1;
+    setFakeRpc({
+      'Repo.get_file_content': vi.fn(async () => svgFixture(`v${version}`)),
+    });
+    const el = mountViewer();
+    await settle(el);
+    await el.openFile({ path: 'a.svg' });
+    await settle(el);
+    const zoomed = { x: 10, y: 20, width: 30, height: 15 };
+    el.setActiveViewBox(zoomed);
+    version = 2;
+    await el.refreshOpenFiles();
+    await settle(el);
+    expect(el._files[0].modified).toContain('v2');
+    const vb = el.getActiveViewBox();
+    expect(vb).toMatchObject(zoomed);
+  });
+
+  it('does not rebuild the panes when nothing changed on disk', async () => {
+    setFakeRpc({
+      'Repo.get_file_content': vi.fn(async () => svgFixture('v1')),
+    });
+    const el = mountViewer();
+    await settle(el);
+    await el.openFile({ path: 'a.svg' });
+    await settle(el);
+    const editor = el._editorRight;
+    await el.refreshOpenFiles();
+    await settle(el);
+    expect(el._editorRight).toBe(editor);
+  });
+});

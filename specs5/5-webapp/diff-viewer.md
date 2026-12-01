@@ -113,7 +113,7 @@ Exactly one file is displayed at a time. The viewer holds a single active file o
 Every `openFile` call fetches HEAD and working-copy content fresh — both panels rebuild from the returned strings. There is no `_files[]` array, no per-file content cache, no per-file viewport memory, no dirty-buffer preservation *inside the viewer*. Consequences:
 - **Switching away from an unsaved file discards those edits.** The new file's fetch rebuilds the Monaco model pair; the outgoing model's buffer is disposed.
 - **Clicking the same file again refetches.** This is a feature, not a bug — the user can force-refresh at any time by clicking the picker entry.
-- **External changes (git pull, another tool writing to disk) are reflected on the next click.** No filesystem watcher is needed for consistency; user action drives refresh.
+- **Writes the app hears about reload the open file live.** The viewer listens for `files-modified`, which the `PostToolUse` hook pushes after each agent `Edit`/`Write` (mid-turn, not at turn end), and which commits and resets push with an empty path list. Writes made outside the app (git pull in a terminal, another editor) still show up on the next click; there is no filesystem watcher.
 - **Review mode transitions, discard-changes, commits, and LLM edits all require either a refetch of the active file or acceptance that the next click will pick up the new state.** Triggers that affect the currently-displayed file (review enter/exit, discard-changes on the active path, commit) should dispatch `files-reverted` or equivalent so the viewer refetches without waiting for a user click.
 - **Scroll position and preview state are *not* lost, despite the above.** The app shell keeps a per-path viewport map outside the viewer and reapplies it after `openFile` resolves. The viewer exposes the read/write surface for this (`isPreviewOpen`, `getPreviewScrollTop`, `setPreviewMode`, `restorePreviewScrollTop`, `_getModifiedEditor`) but owns none of the state. See [file-navigation.md](file-navigation.md#viewport-memory).
 
@@ -241,7 +241,7 @@ For TeX files, the same Preview button activates a live TeX preview via make4ht 
 | File picker click | file-clicked → navigate-file → diff viewer |
 | Tool card goto icon | navigate-file with line and/or search text → scroll to the edited region |
 | Search match | search-navigate → navigate-file with line |
-| Post-edit refresh | Direct call from app shell |
+| Post-edit refresh | Direct call from app shell (turn end); `files-modified` window event (per write) |
 ### Scroll to Edit Anchor
 - When clicking a tool card's goto icon, open the file and scroll to the anchor the card supplies: a `line` where the tool input carries one, otherwise a search for progressively shorter prefixes of the search text (an `Edit`'s `old_string`)
 - Scroll to and highlight match for a few seconds
@@ -313,9 +313,11 @@ The viewer asks for a toast the way every other component does: a `window` event
 
 ### Active-File Refresh
 - `refreshActiveFile()` re-fetches HEAD and working copy for the currently-displayed file and rebuilds the model pair
-- Dirty state is cleared (any unsaved edits are discarded — same policy as cross-file switches)
+- **The user keeps their place.** Editor scroll, horizontal scroll and cursor are captured before the model swap and written back once the diff settles (a fresh model starts at the top, and a write before Monaco's diff pass is overwritten). For markdown/TeX with the preview open, the preview re-renders and its own scroll is restored after the editor's
+- **Unsaved edits are never overwritten.** A dirty buffer is skipped with a warning toast. Unlike a cross-file switch, which the user chose, a refresh fires on writes the user did not make — discarding their typing because the agent touched the file would be loss with no undo
+- Content identical to what is shown is a no-op, so the per-write push followed by the turn-end refresh does not rebuild the editor twice
 - Virtual comparisons are unaffected by refresh (no backing disk state to refetch)
-- Callers: `stream-complete` after LLM edits, `commitResult` after a commit, `files-reverted` after discard-changes, review-mode transitions
+- Callers: `files-modified` naming the open path (or with no paths), `stream-complete` after LLM edits, `commitResult` after a commit, `files-reverted` after discard-changes, review-mode transitions
 ## File Navigation Grid Integration
 - The grid (see [file-navigation.md](file-navigation.md)) is pure navigation history. It tracks which files the user has visited; it does not correspond to open tabs or persistent viewer state
 - Alt+Arrow keys traverse the grid spatially. Each arrow dispatches a `navigate-file` event after a debounce interval, so rapid arrow sequences coalesce into a single fetch for the final target
