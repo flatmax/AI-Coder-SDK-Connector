@@ -307,6 +307,13 @@ export class FilesTab extends RpcMixin(LitElement) {
     // commit, explicit refresh) must not re-open
     // directories the user has since collapsed.
     this._initialAutoExpand = true;
+    // One-shot: after a browser refresh, fold directories whose
+    // every file is denied Read. Needs both the tree and the
+    // deny list, which arrive independently; see
+    // collapseFullyDeniedDirs in tree-loader.js.
+    this._initialDenyCollapse = true;
+    this._denyStateLoaded = false;
+    this._denyTreeLoaded = false;
 
     // Doc Convert availability — true when the backend
     // reports markitdown is installed. Gated on the

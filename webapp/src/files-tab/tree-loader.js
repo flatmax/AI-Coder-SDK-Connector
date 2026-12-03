@@ -180,6 +180,8 @@ export async function loadFileTree(host) {
     host._initialAutoExpand = false;
     applyInitialAutoExpand(host);
   }
+  host._denyTreeLoaded = true;
+  collapseFullyDeniedDirs(host);
   // Reset the push flag — a fresh tree load means the
   // children need fresh props, even if a previous load
   // already pushed once. `updated()` will retry if the
@@ -275,6 +277,56 @@ export function expandAncestorsOf(host, paths) {
 }
 
 /**
+ * First-load fold of fully-denied directories: collapse every
+ * directory whose descendant files are all denied Read (the rows
+ * the picker strikes through). Their contents are, by the user's
+ * own rule, off limits to the agent, so opening them on load is
+ * noise — even when the changed-files auto-expand above would.
+ *
+ * Runs once per component lifetime, i.e. once per browser
+ * refresh, and only after BOTH inputs exist: the tree (from
+ * `loadFileTree`) and the deny list (from `onStateLoaded`). They
+ * arrive in either order, so each calls this and the second one
+ * does the work. Later deny changes don't fold anything — a
+ * directory the user denies while looking at it stays open.
+ */
+export function collapseFullyDeniedDirs(host) {
+  if (!host._initialDenyCollapse) return;
+  // Explicit flags rather than `_latestTree`, which starts as the
+  // EMPTY_TREE placeholder and so is truthy before any load.
+  if (!host._denyStateLoaded || !host._denyTreeLoaded) return;
+  const picker = host._picker();
+  if (!picker) return;
+  host._initialDenyCollapse = false;
+  const denied = host._excludedFiles;
+  if (!(denied instanceof Set) || denied.size === 0) return;
+  const fold = new Set();
+  // Post-order walk: returns whether every file under `node` is
+  // denied, and records each such directory on the way back up.
+  const walk = (node) => {
+    if (!node) return false;
+    if (node.type === 'file') return denied.has(node.path);
+    const children = node.children || [];
+    let all = children.length > 0;
+    for (const child of children) {
+      if (!walk(child)) all = false;
+    }
+    // A directory with no files under it isn't struck through
+    // (the picker's rule), so it isn't folded either.
+    if (all && node.path) fold.add(node.path);
+    return all;
+  };
+  walk(host._latestTree);
+  if (fold.size === 0) return;
+  const next = new Set(
+    [...picker._expanded].filter((p) => !fold.has(p)),
+  );
+  if (next.size === picker._expanded.size) return;
+  picker._expanded = next;
+  picker.requestUpdate?.();
+}
+
+/**
  * Push tree-derived state to picker and chat-panel
  * children.
  *
@@ -365,6 +417,8 @@ export function onStateLoaded(host, event) {
       host, new Set(excluded), /* notifyServer */ false,
     );
   }
+  host._denyStateLoaded = true;
+  collapseFullyDeniedDirs(host);
   const review =
     state.review_state && typeof state.review_state === 'object'
       ? state.review_state

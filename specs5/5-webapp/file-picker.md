@@ -260,6 +260,7 @@ Stage-all / unstage-all / rename / deny-all are deliberately absent — the root
 - On first load, auto-expand directories containing files in the modified / staged / untracked / deleted lists. A changed file inside a collapsed subtree is a changed file the user does not know about
 - A one-time guard ensures this runs exactly once per component lifetime — subsequent tree reloads (after commits, resets) do not re-trigger it, because by then the expand state is the user's
 - Review entry is the deliberate exception: it re-expands even after the one-shot flag is spent, since the review's changed-file set is a different subject from whatever the user was last looking at
+- Directories whose every file is denied Read (the struck-through rows) are folded on first load, even when they hold changed files. The user's own rule says their contents are off limits to the agent, so opening them is noise. The tree and the deny list (`state-loaded`) arrive independently, in either order, and the fold runs once, after both have arrived. Later deny changes fold nothing: a directory denied while open stays open
 
 This was **auto-selection** until CC-21: the same directories were expanded, and every changed file was
 also ticked and pushed to the server as a hint. The expansion was the half users read. Nothing merges
