@@ -1,8 +1,9 @@
-// Tests for chat-panel/session-title.js — the action bar's title chip.
+// Tests for chat-panel/session-title.js — the session's title as the
+// Main tab's label, and renaming it from there.
 //
-// Driven against a stand-in panel and Lit's own `render`, because the
-// module's contract is the state it keeps on the panel and the chip it
-// draws from that state; the full chat panel adds nothing to either.
+// Driven against a stand-in panel and the real tab strip, because the
+// module's contract is the state it keeps on the panel and what the Main
+// tab draws from that state; the full chat panel adds nothing to either.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from 'lit';
@@ -10,9 +11,9 @@ import { render } from 'lit';
 import {
   attachSessionTitle,
   detachSessionTitle,
-  renderSessionTitle,
   syncSessionLabel,
 } from './session-title.js';
+import { renderTabStrip } from './tabs.js';
 
 function fakePanel(rpc = {}) {
   const host = document.createElement('div');
@@ -22,6 +23,10 @@ function fakePanel(rpc = {}) {
     _sessionLabel: null,
     _sessionTitleEditing: false,
     _sessionTitlePending: false,
+    _tabs: new Map([['main', {}], ['agent-1', {}]]),
+    _tabLabels: new Map([['main', 'Main'], ['agent-1', '1 · lint']]),
+    _activeTabId: 'main',
+    _tabStripOverflowOpen: false,
     updateComplete: Promise.resolve(),
     shadowRoot: host,
     rpcExtract: vi.fn(async (method, ...args) => {
@@ -30,8 +35,11 @@ function fakePanel(rpc = {}) {
       return impl(...args);
     }),
     draw() {
-      render(renderSessionTitle(panel), host);
+      render(renderTabStrip(panel), host);
       return host;
+    },
+    mainTab() {
+      return panel.draw().querySelector('[data-tab-id="main"]');
     },
   };
   return panel;
@@ -41,6 +49,14 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 
 function fire(name, detail) {
   window.dispatchEvent(new CustomEvent(name, { detail }));
+}
+
+function labelled(title, tag = '') {
+  return {
+    'ClaudeCodeService.history_label': async (sid) => ({
+      session_id: sid, title, tag,
+    }),
+  };
 }
 
 let panel;
@@ -53,45 +69,50 @@ afterEach(() => {
   }
 });
 
-describe('the title chip', () => {
-  it('renders nothing before the session has an ID', () => {
+describe('the Main tab label', () => {
+  it('says Main before the session has an ID, with nothing to rename', async () => {
     panel = fakePanel();
-    expect(panel.draw().querySelector('.session-title')).toBeNull();
+    const tab = panel.mainTab();
+    expect(tab.querySelector('.tab-label').textContent).toBe('Main');
+    expect(tab.title).toBe('Main');
+    tab.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await flush();
+    expect(panel.draw().querySelector('.session-title-input')).toBeNull();
   });
 
-  it('shows the title and the tag', async () => {
-    panel = fakePanel({
-      'ClaudeCodeService.history_label': async (sid) => ({
-        session_id: sid, title: 'Parser rewrite', tag: 'wip',
-      }),
-    });
+  it('shows the title, with the whole of it and the tag in the tooltip', async () => {
+    panel = fakePanel(labelled('Parser rewrite', 'wip'));
     await syncSessionLabel(panel, 's1');
-    const chip = panel.draw().querySelector('.session-title');
-    expect(chip.textContent).toContain('Parser rewrite');
-    expect(chip.querySelector('.session-title-tag').textContent).toBe('wip');
-    expect(chip.classList.contains('untitled')).toBe(false);
+    const tab = panel.mainTab();
+    expect(tab.querySelector('.tab-label').textContent).toBe('Parser rewrite');
+    expect(tab.classList.contains('main-tab')).toBe(true);
+    expect(tab.title).toBe('Parser rewrite · wip — double-click or F2 to rename');
   });
 
-  it('says untitled when there is no title yet', async () => {
-    panel = fakePanel({
-      'ClaudeCodeService.history_label': async (sid) => ({
-        session_id: sid, title: '', tag: '',
-      }),
-    });
+  it('stays Main while untitled, and says so in the tooltip', async () => {
+    panel = fakePanel(labelled(''));
     await syncSessionLabel(panel, 's1');
-    const chip = panel.draw().querySelector('.session-title');
-    expect(chip.textContent.trim()).toBe('Untitled session');
-    expect(chip.classList.contains('untitled')).toBe(true);
+    const tab = panel.mainTab();
+    expect(tab.querySelector('.tab-label').textContent).toBe('Main');
+    expect(tab.title).toBe('Untitled session — double-click or F2 to rename');
   });
 
-  it('a failed read still shows the chip, untitled', async () => {
+  it('agent tabs keep their own labels', async () => {
+    panel = fakePanel(labelled('Parser rewrite'));
+    await syncSessionLabel(panel, 's1');
+    const agent = panel.draw().querySelector('[data-tab-id="agent-1"]');
+    expect(agent.textContent).toContain('1 · lint');
+    expect(agent.classList.contains('main-tab')).toBe(false);
+  });
+
+  it('a failed read leaves the tab saying Main', async () => {
     panel = fakePanel({
       'ClaudeCodeService.history_label': async () => {
         throw new Error('down');
       },
     });
     await syncSessionLabel(panel, 's1');
-    expect(panel.draw().querySelector('.session-title')).not.toBeNull();
+    expect(panel.mainTab().querySelector('.tab-label').textContent).toBe('Main');
   });
 
   it('a late answer for a session no longer on screen is dropped', async () => {
@@ -110,12 +131,10 @@ describe('the title chip', () => {
   });
 });
 
-describe('renaming from the chip', () => {
+describe('renaming from the Main tab', () => {
   beforeEach(async () => {
     panel = fakePanel({
-      'ClaudeCodeService.history_label': async (sid) => ({
-        session_id: sid, title: 'Old', tag: '',
-      }),
+      ...labelled('Old'),
       'ClaudeCodeService.history_rename': vi.fn(async (sid, title) => ({
         session_id: sid, title, tag: '',
       })),
@@ -123,8 +142,12 @@ describe('renaming from the chip', () => {
     await syncSessionLabel(panel, 's1');
   });
 
+  function openEditor() {
+    panel.mainTab().dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+  }
+
   async function edit(value, key = 'Enter') {
-    panel.draw().querySelector('.session-title').click();
+    openEditor();
     await flush();
     const input = panel.draw().querySelector('.session-title-input');
     input.value = value;
@@ -132,9 +155,23 @@ describe('renaming from the chip', () => {
     await flush();
   }
 
-  it('a click opens an input holding the title', async () => {
-    panel.draw().querySelector('.session-title').click();
-    expect(panel.draw().querySelector('.session-title-input').value).toBe('Old');
+  it('a double-click puts an input holding the title in the tab\'s place', async () => {
+    openEditor();
+    const root = panel.draw();
+    expect(root.querySelector('.session-title-input').value).toBe('Old');
+    expect(root.querySelector('[data-tab-id="main"]')).toBeNull();
+  });
+
+  it('F2 on the tab opens it too', async () => {
+    panel.mainTab().dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'F2', bubbles: true }),
+    );
+    expect(panel.draw().querySelector('.session-title-input')).not.toBeNull();
+  });
+
+  it('a single click does not', async () => {
+    panel.mainTab().querySelector('.tab-label').click();
+    expect(panel._sessionTitleEditing).toBe(false);
   });
 
   it('Enter renames the session on screen', async () => {
@@ -164,6 +201,12 @@ describe('renaming from the chip', () => {
     expect(toasts).toEqual(['no']);
     expect(panel._sessionTitleEditing).toBe(true);
   });
+
+  it('offline, there is no rename to start', async () => {
+    panel.rpcConnected = false;
+    openEditor();
+    expect(panel._sessionTitleEditing).toBe(false);
+  });
 });
 
 describe('following the session on screen', () => {
@@ -190,7 +233,7 @@ describe('following the session on screen', () => {
     expect(panel._sessionLabel.title).toBe('T-b');
   });
 
-  it('a new session has no chip until it has an ID', async () => {
+  it('a new session has no label until it has an ID', async () => {
     fire('state-loaded', { session_id: 'a' });
     await flush();
     fire('session-changed', { session_id: null, action: 'new' });
@@ -198,7 +241,7 @@ describe('following the session on screen', () => {
     expect(panel._sessionLabel).toBeNull();
   });
 
-  it('a broadcast label for this session replaces the chip', async () => {
+  it('a broadcast label for this session replaces the title', async () => {
     fire('state-loaded', { session_id: 'a' });
     await flush();
     fire('session-labelled', { session_id: 'a', title: 'Renamed', tag: 't' });

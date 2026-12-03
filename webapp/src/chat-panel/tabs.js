@@ -33,6 +33,12 @@ import { restoreMessage } from './restore.js';
 import { makeTabState } from './state.js';
 import { isConsultation } from './blocks.js';
 import {
+  beginSessionRename,
+  mainTabLabel,
+  mainTabTooltip,
+  renderSessionTitleInput,
+} from './session-title.js';
+import {
   findSubagentTab,
   openConsultationTab,
   subagentTabTooltip,
@@ -358,7 +364,7 @@ export function renderTabStrip(panel) {
     <div class="tab-strip" data-drag-handle="true">
       <div class="tab-strip-scroll" role="tablist">
         ${tabs.map((tabId) => {
-          const label = panel._tabLabels.get(tabId) || tabId;
+          const label = tabLabel(panel, tabId);
           const active = tabId === panel._activeTabId;
           // Streaming indicator — read the tab's own
           // streaming flag directly from the Map
@@ -383,8 +389,13 @@ export function renderTabStrip(panel) {
           // spawn protocol's per-agent modes; `a0cb83b` took the writer
           // with the protocol, so `_tabModes` was permanently empty and the
           // segment never drew.
+          const main = tabId === 'main';
+          // Renaming draws the input in Main's place rather than in it.
+          if (main && panel._sessionTitleEditing) {
+            return renderSessionTitleInput(panel);
+          }
           const baseTooltip = label;
-          let tooltip = baseTooltip;
+          let tooltip = main ? mainTabTooltip(panel) : baseTooltip;
           if (subagent) {
             // Not built from the label: this label is an ordinal and a keyword
             // by design, and the sentence it dropped is what a tooltip is for
@@ -395,6 +406,7 @@ export function renderTabStrip(panel) {
           }
           const cls = [
             'tab-strip-tab',
+            main ? 'main-tab' : '',
             active ? 'active' : '',
             readOnly ? 'read-only' : '',
           ].filter(Boolean).join(' ');
@@ -413,6 +425,15 @@ export function renderTabStrip(panel) {
               aria-busy=${busy}
               data-tab-id=${tabId}
               @click=${() => onTabClick(panel, tabId)}
+              @dblclick=${main ? () => beginSessionRename(panel) : null}
+              @keydown=${main
+                ? (e) => {
+                    if (e.key === 'F2') {
+                      e.preventDefault();
+                      beginSessionRename(panel);
+                    }
+                  }
+                : null}
               title=${tooltip}
             >${subagent
               ? renderSubagentTabStop(panel, tabId, tab, streaming)
@@ -438,7 +459,7 @@ export function renderTabStrip(panel) {
                   class="tab-streaming-indicator"
                   aria-hidden="true"
                 ></span>`
-              : ''}${label}</button>
+              : ''}<span class="tab-label">${label}</span></button>
           `;
         })}
       </div>
@@ -542,11 +563,20 @@ function onMinimizeClick(panel) {
  * item per tab, labelled the same way as the strip
  * button. Clicking jumps directly.
  */
+/**
+ * A tab's label. Main's is the session's title, truncated by CSS so a long
+ * one keeps its place among agent tabs; the tooltip carries the whole of it.
+ */
+function tabLabel(panel, tabId) {
+  if (tabId === 'main') return mainTabLabel(panel);
+  return panel._tabLabels.get(tabId) || tabId;
+}
+
 export function renderOverflowMenu(panel, tabs) {
   return html`
     <div class="tab-strip-overflow-menu" role="menu">
       ${tabs.map((tabId) => {
-        const label = panel._tabLabels.get(tabId) || tabId;
+        const label = tabLabel(panel, tabId);
         const active = tabId === panel._activeTabId;
         const tab = panel._tabs.get(tabId);
         const streaming = !!(tab && tab.streaming);

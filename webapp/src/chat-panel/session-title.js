@@ -1,4 +1,4 @@
-// The current session's title, in the action bar, and the click that renames it.
+// The current session's title, as the Main tab's label, and the rename.
 //
 // The title is the SDK's `custom_title`: one the user gave, else the one the
 // CLI generates during the first turn. So a session usually has a name
@@ -41,7 +41,7 @@ export async function syncSessionLabel(panel, sessionId) {
       'history_label',
     );
   } catch (err) {
-    // A chip that says "Untitled" is the honest fallback; nothing to toast.
+    // A tab that says "Main" is the honest fallback; nothing to toast.
     console.debug('[session-title] history_label failed', err);
     return;
   }
@@ -98,19 +98,10 @@ export function detachSessionTitle(panel) {
   panel._sessionTitleListeners = null;
 }
 
-function beginEdit(panel) {
-  panel._sessionTitleEditing = true;
-  panel.updateComplete.then(() => {
-    const input = panel.shadowRoot?.querySelector('.session-title-input');
-    input?.focus();
-    input?.select();
-  });
-}
-
 /**
  * Rename the session on screen. An unchanged or empty title is a cancel:
  * the SDK cannot clear a title, and the CLI's would come back anyway.
- * The chip updates from the `session-labelled` broadcast, like every
+ * The tab updates from the `session-labelled` broadcast, like every
  * other client's.
  */
 async function commit(panel, rawValue) {
@@ -158,37 +149,55 @@ function onKeyDown(panel, event) {
   }
 }
 
+/** The Main tab's label: the session's title, else "Main". */
+export function mainTabLabel(panel) {
+  return panel._sessionLabel?.title || 'Main';
+}
+
 /**
- * The chip, or nothing before the session has an ID — a session that does
- * not exist yet has no transcript to hold a title.
+ * The Main tab's tooltip — the whole title the tab truncates, its tag,
+ * and how to rename. Plain "Main" before the session has an ID, because
+ * there is nothing to rename yet.
  */
-export function renderSessionTitle(panel) {
+export function mainTabTooltip(panel) {
   const label = panel._sessionLabel;
-  if (!label?.session_id) return nothing;
-  if (panel._sessionTitleEditing) {
-    return html`<input
-      class="session-title-input"
-      type="text"
-      .value=${label.title}
-      placeholder="Session title"
-      aria-label="Session title"
-      ?disabled=${panel._sessionTitlePending}
-      @keydown=${(e) => onKeyDown(panel, e)}
-      @blur=${() => {
-        if (!panel._sessionTitlePending) panel._sessionTitleEditing = false;
-      }}
-    />`;
-  }
+  if (!label?.session_id) return 'Main';
   const shown = label.title || 'Untitled session';
-  return html`<button
-    class="action-button session-title ${label.title ? '' : 'untitled'}"
-    ?disabled=${!panel.rpcConnected}
-    @click=${() => beginEdit(panel)}
-    aria-label="Rename this session: ${shown}"
-    title="${shown}${label.tag ? ` · ${label.tag}` : ''} — click to rename"
-  >
-    ${shown}${label.tag
-      ? html`<span class="session-title-tag">${label.tag}</span>`
-      : nothing}
-  </button>`;
+  const tag = label.tag ? ` · ${label.tag}` : '';
+  return `${shown}${tag} — double-click or F2 to rename`;
+}
+
+/**
+ * Start renaming, if there is a session to rename and a server to ask.
+ * A session that does not exist yet has no transcript to hold a title.
+ */
+export function beginSessionRename(panel) {
+  if (!panel._sessionLabel?.session_id || !panel.rpcConnected) return;
+  panel._sessionTitleEditing = true;
+  panel.updateComplete.then(() => {
+    const input = panel.shadowRoot?.querySelector('.session-title-input');
+    input?.focus();
+    input?.select();
+  });
+}
+
+/**
+ * The rename input, drawn in the Main tab's place while editing. Not
+ * inside the tab: an input in a button is invalid and loses its keys.
+ */
+export function renderSessionTitleInput(panel) {
+  const label = panel._sessionLabel;
+  if (!label?.session_id || !panel._sessionTitleEditing) return nothing;
+  return html`<input
+    class="session-title-input"
+    type="text"
+    .value=${label.title}
+    placeholder="Session title"
+    aria-label="Session title"
+    ?disabled=${panel._sessionTitlePending}
+    @keydown=${(e) => onKeyDown(panel, e)}
+    @blur=${() => {
+      if (!panel._sessionTitlePending) panel._sessionTitleEditing = false;
+    }}
+  />`;
 }

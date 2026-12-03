@@ -126,6 +126,16 @@ export const STYLES = css`
     text-overflow: ellipsis;
     transition: background 120ms ease, color 120ms ease;
   }
+  /* Main's label is the session's title. Capped tighter than the tab so
+   * a long title stays about the width of an agent tab; the tooltip has
+   * the whole of it. */
+  .tab-strip-tab.main-tab .tab-label {
+    display: inline-block;
+    max-width: 10rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: bottom;
+  }
   .tab-strip-tab:hover {
     background: rgba(240, 246, 252, 0.06);
     color: var(--text-primary, #c9d1d9);
@@ -1627,29 +1637,11 @@ export const STYLES = css`
     color: #58a6ff;
   }
 
-  /* The session on screen's title — the user's, else the CLI's. A
-   * button so the click that renames it is where the name is; capped
-   * so a long title cannot push the action bar's controls away. */
-  .session-title {
-    max-width: 16rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 0.75rem;
-  }
-  .session-title.untitled {
-    font-style: italic;
-    opacity: 0.7;
-  }
-  .session-title-tag {
-    margin-left: 0.4rem;
-    padding: 0 0.3rem;
-    border-radius: 3px;
-    background: rgba(88, 166, 255, 0.15);
-    color: var(--accent-primary, #58a6ff);
-  }
+  /* The rename input, drawn in the Main tab's place while editing. */
   .session-title-input {
-    width: 16rem;
+    flex-shrink: 0;
+    width: 14rem;
+    margin: 0.15rem 0;
     padding: 0.2rem 0.4rem;
     background: rgba(13, 17, 23, 0.8);
     border: 1px solid var(--accent-primary, #58a6ff);
