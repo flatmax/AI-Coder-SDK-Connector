@@ -177,13 +177,21 @@ There is no "system prompt" for AIC⚡DC to own any more. That is the conversion
 ## The Applies Column Is Load-Bearing
 
 `ClaudeAgentOptions` is assembled once, when the session connects. Only `model` and `permission_mode`
-have live setters. Saving an `effort`, `thinking_display`, `max_budget_usd`, `cli_path`, or
+have live setters. Saving an `effort`, `thinking_display`, `max_budget_usd`, `cli_path`, `settings_file`, or
 `max_buffer_size` change writes the file correctly and changes nothing about the running session.
 
 So a save says, per field, where the value it just wrote takes effect, and the tab offers the only thing
 that would apply a next-session one: **restart the session**. Accepting the save without restarting is
 fine and normal — the value applies next time, and the fields still waiting are listed beside the button
 until it is pressed.
+
+**One card offers the restart itself: Settings profile.** A provider switch is wanted now rather than
+next time, so after its save actually moves `settings_file` the card raises the *same* confirmation the
+button does, led by the profile it is switching to. OK restarts; Cancel leaves an ordinary next-session
+save with the field waiting by the button. A refusal (a turn in flight, a review open) is a warning that
+the profile is saved but not applied — never retried later, because a turn ending is not consent to a
+restart. No other card does this: the confirmation is what keeps the costs below visible, and skipping it
+would drop a hand-set model or mode silently.
 
 **The naming happens after the save, not as a label on each line.** The disposition is a diff between
 what was on disk and what was written (§ Save Behavior), so it names only the fields that actually moved
@@ -203,7 +211,7 @@ regression named in
 
 ## Preference Cards
 
-**Three cards, and the third is a policy rather than a preference.** Thinking display, Doc enrichment and
+**Four cards, and the last is a policy rather than a preference.** Thinking display, Settings profile, Doc enrichment and
 Engines allowed render above the config grid; Deny-read scope was declined rather than deferred (§ E of
 [`../next.md`](../next.md)), because a control that forgets a remembered answer to a question nobody is
 asked yet is a control over nothing.
@@ -216,6 +224,7 @@ uniform.
 | Card | Backed by | Effect |
 |---|---|---|
 | Thinking display | `engine.json` `thinking_display` | Whether thinking regions arrive at all. Labelled as next-session |
+| Settings profile | `engine.json` `settings_file` | Which `~/.claude` settings file is layered over `settings.json` — work vs home provider. Options come from `Settings.list_settings_profiles` (filenames matching `settings.json.*` / `settings.*.json`, never contents; localhost only), plus “None” and whatever the file already holds. Next-session, but the one card that **offers the restart on change** — see below |
 | ~~Deny-read scope~~ | — | **Declined 2026-08-29 — this card will never exist.** It was to reset a remembered answer to the file picker's denial-scope prompt, and that prompt is now decided against rather than deferred, so there is no preference to reset. A reset control is downstream of a choice; when the choice went, the card went with it. [`file-picker.md`](file-picker.md) § *Denial Scope Prompt — declined*, [`../next.md`](../next.md) § E |
 | Doc enrichment | `app.json` `doc_index.keywords_enabled` | Whether keyword enrichment runs |
 | Engines allowed | `app.json` `engines.enabled` | Which engines this install may mount at all, the consultant included. Labelled as app-restart — the third disposition this grid has ([plan-ag AG-17](../plan-ag/decisions.md#ag-17)) |

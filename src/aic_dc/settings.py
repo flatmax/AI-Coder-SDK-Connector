@@ -85,6 +85,7 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+from pathlib import Path
 
 from aic_dc import capabilities
 from typing import TYPE_CHECKING, Any
@@ -529,6 +530,50 @@ class Settings:
         # without a hard-coded engine name of its own — AG-R-4.
         report["needed_by"] = capabilities.AGY
         return report
+
+    # ------------------------------------------------------------------
+    # Claude settings profiles (engine.json → settings_file)
+    # ------------------------------------------------------------------
+
+    def list_settings_profiles(self) -> dict[str, Any]:
+        """The settings files beside the CLI's own, for the profile picker.
+
+        **Names only, never contents** — these files hold provider ``env``
+        blocks, and the picker needs nothing but something to choose.
+        Localhost-only for the same reason: a collaborator has no business
+        enumerating the host's ``~/.claude``.
+
+        Matches ``settings.json.<name>`` and ``settings.<name>.json``, the
+        two ways people name a copy. ``settings.json`` is the base every
+        profile layers over, and ``settings.local.json`` is a scope the CLI
+        already loads, so neither is offered as a profile.
+        """
+        restricted = self._check_localhost_only()
+        if restricted is not None:
+            return restricted
+        from aic_dc.claude_code.health import cli_config_dir
+
+        base = cli_config_dir()
+        names: list[str] = []
+        try:
+            for path in base.iterdir():
+                name = path.name
+                if name in ("settings.json", "settings.local.json"):
+                    continue
+                looks_like = name.startswith("settings.json.") or (
+                    name.startswith("settings.") and name.endswith(".json")
+                )
+                if looks_like and path.is_file():
+                    names.append(name)
+        except OSError as exc:
+            logger.debug("Could not list %s for settings profiles: %s", base, exc)
+        names.sort()
+        home = Path.home()
+        try:
+            shown = "~/" + str(base.relative_to(home))
+        except ValueError:
+            shown = str(base)
+        return {"config_dir": shown, "profiles": names}
 
     # ------------------------------------------------------------------
     # AG-R-15's consultant model

@@ -518,6 +518,28 @@ class TestOneShotOptions:
         # And still none of the instruction sources.
         assert options.setting_sources == []
 
+    async def test_a_profile_replaces_settings_json(
+        self, tmp_path, repo, events, sdk_query, monkeypatch
+    ):
+        """``settings`` takes one file, and the profile names the provider
+        the user switched to."""
+        config_dir = tmp_path / "claude-config"
+        config_dir.mkdir()
+        (config_dir / "settings.json").write_text("{}")
+        profile = config_dir / "settings.work.json"
+        profile.write_text('{"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}')
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+        svc = ClaudeCodeService(
+            FakeConfig(tmp_path),
+            repo=repo,
+            event_callback=events,
+            engine_config=EngineConfig(settings_file="settings.work.json"),
+        )
+        svc.session = FakeSession()
+        await commit(svc)
+        assert sdk_query.options.settings == str(profile)
+        assert sdk_query.options.setting_sources == []
+
     async def test_no_settings_file_is_not_an_argument(
         self, service, sdk_query, tmp_path, monkeypatch
     ):

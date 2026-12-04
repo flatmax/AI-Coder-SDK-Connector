@@ -129,6 +129,7 @@ EngineConfig:
     thinking_display: string | null        // "summarized" | "omitted"; null → CLI default
     max_budget_usd: float | null           // hard stop; null under subscription billing
     cli_path: string | null                // explicit `claude` binary; null → discovery order
+    settings_file: string | null           // profile layered over ~/.claude/settings.json; null → none
 ```
 
 **Field semantics:**
@@ -138,6 +139,7 @@ EngineConfig:
 - `permission_mode` — the posture a *new* session starts in, one of the six values listed in `specs-reference/3-engine/permissions.md` § `PermissionMode` has six values. Runtime changes go through `set_permission_mode()` and do not write this file.
 - `effort`, `thinking_display`, `max_budget_usd` — read once, at connect time. Changing them requires a new session; the Settings tab must say so rather than appear to apply.
 - `cli_path` — bypasses discovery. Present for installs where `PATH` holds an unexpected `claude`, or where the bundled binary must be avoided.
+- `settings_file` — a settings profile, passed as the SDK's `settings` option (the CLI's `--settings`). It sits above user, project and local scope: keys it names win, `env` merges key by key, and anything it omits still comes from `~/.claude/settings.json`. The intended shape is a shared base in `settings.json` plus one small file per provider (work's Bedrock `env` in one, a personal login in another), switched by saving this field and restarting the session — no relaunch. `~` is expanded; a relative path is taken from the CLI config dir (`$CLAUDE_CONFIG_DIR` or `~/.claude`), never the repo. A missing file is passed through unchanged, and the CLI refuses to start (`Settings file not found`) rather than run on the other profile's account. The commit-message one-shot passes this file *instead of* `settings.json` (it can take only one), so a profile should name its own provider rather than leave it to the base.
 
 There is **no `env` field**. The old `llm.json`'s `smaller_model` comes back as `commit_model` and
 only that: the commit-message one-shot is the single auxiliary model call left to make, and it is the

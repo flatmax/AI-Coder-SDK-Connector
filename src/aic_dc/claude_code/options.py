@@ -270,6 +270,12 @@ def build_option_kwargs(
         # gap between the binary health.py probed and the one that runs:
         # our resolution has a fallback the SDK's does not.
         kwargs["cli_path"] = resolved_cli
+    settings_path = config.settings_path
+    if settings_path is not None:
+        # The profile file, layered over the three sources above at the
+        # CLI's flag-settings precedence. Absolute, because the SDK would
+        # otherwise read a relative path against `cwd` — the repo.
+        kwargs["settings"] = str(settings_path)
     if config.model:
         kwargs["model"] = config.model
     if config.max_budget_usd is not None:

@@ -460,3 +460,89 @@ describe('FilesTab first-load auto-expand', () => {
     expect(setSelected).not.toHaveBeenCalled();
   });
 });
+
+describe('FilesTab first-load fold of fully denied directories', () => {
+  // `secret` holds only denied files (struck through in the picker);
+  // `mixed` holds one denied and one readable file. Both hold a
+  // changed file, so the auto-expand above would open both.
+  const tree = () => ({
+    tree: {
+      name: 'repo',
+      path: '',
+      type: 'dir',
+      lines: 0,
+      children: [
+        {
+          name: 'secret', path: 'secret', type: 'dir', lines: 0,
+          children: [
+            {
+              name: 'inner', path: 'secret/inner', type: 'dir', lines: 0,
+              children: [
+                { name: 'a.md', path: 'secret/inner/a.md', type: 'file', lines: 1 },
+              ],
+            },
+            { name: 'b.md', path: 'secret/b.md', type: 'file', lines: 1 },
+          ],
+        },
+        {
+          name: 'mixed', path: 'mixed', type: 'dir', lines: 0,
+          children: [
+            { name: 'c.md', path: 'mixed/c.md', type: 'file', lines: 1 },
+            { name: 'd.md', path: 'mixed/d.md', type: 'file', lines: 1 },
+          ],
+        },
+      ],
+    },
+    modified: ['secret/inner/a.md', 'mixed/c.md'],
+    staged: [],
+    untracked: [],
+    deleted: [],
+    diff_stats: {},
+  });
+  const denied = ['secret/inner/a.md', 'secret/b.md', 'mixed/c.md'];
+
+  it('collapses struck-through directories when the deny list arrives after the tree', async () => {
+    publishFakeRpc({ 'Repo.get_file_tree': vi.fn().mockResolvedValue(tree()) });
+    const t = mountTab();
+    await settle(t);
+    const picker = t.shadowRoot.querySelector('aic-file-picker');
+    expect(picker._expanded.has('secret')).toBe(true);
+    pushEvent('state-loaded', { denied_read_files: denied });
+    await settle(t);
+    expect(picker._expanded.has('secret')).toBe(false);
+    expect(picker._expanded.has('secret/inner')).toBe(false);
+    // Partly denied is not struck through, so it stays open.
+    expect(picker._expanded.has('mixed')).toBe(true);
+  });
+
+  it('collapses them when the deny list arrives before the tree', async () => {
+    let resolveTree;
+    publishFakeRpc({
+      'Repo.get_file_tree': vi.fn(
+        () => new Promise((r) => { resolveTree = r; }),
+      ),
+    });
+    const t = mountTab();
+    await settle(t);
+    pushEvent('state-loaded', { denied_read_files: denied });
+    await settle(t);
+    resolveTree(tree());
+    await settle(t);
+    const picker = t.shadowRoot.querySelector('aic-file-picker');
+    expect(picker._expanded.has('secret')).toBe(false);
+    expect(picker._expanded.has('mixed')).toBe(true);
+  });
+
+  it('only on first load — a later reopen is left alone', async () => {
+    publishFakeRpc({ 'Repo.get_file_tree': vi.fn().mockResolvedValue(tree()) });
+    const t = mountTab();
+    await settle(t);
+    pushEvent('state-loaded', { denied_read_files: denied });
+    await settle(t);
+    const picker = t.shadowRoot.querySelector('aic-file-picker');
+    picker._expanded = new Set([...picker._expanded, 'secret']);
+    pushEvent('state-loaded', { denied_read_files: denied });
+    await settle(t);
+    expect(picker._expanded.has('secret')).toBe(true);
+  });
+});

@@ -27,6 +27,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from aic_dc.claude_code.health import cli_config_dir
+
 logger = logging.getLogger(__name__)
 
 
@@ -149,6 +151,23 @@ class EngineConfig:
     thinking_display: str | None = None
     max_budget_usd: float | None = None
     cli_path: str | None = None
+    #: A settings file layered over the CLI's own, for switching profiles.
+    #:
+    #: Handed to the CLI as ``--settings``, which sits *above* user, project
+    #: and local scope in its precedence: keys it names win, ``env`` merges
+    #: key by key, and everything it leaves out still comes from
+    #: ``~/.claude/settings.json``. So the shape that works is a shared base
+    #: in ``settings.json`` and one small file per provider — work's Bedrock
+    #: ``env`` in one, nothing (or a model) in another — rather than copying
+    #: whole files over ``settings.json`` and relaunching.
+    #:
+    #: Read at connect, so a save plus a session restart switches profiles;
+    #: no relaunch. ``~`` is expanded and a relative path is taken from the
+    #: CLI config dir rather than the repo, because a profile is a fact about
+    #: the machine. A path that does not exist is still passed through: the
+    #: CLI refuses to start ("Settings file not found"), which is the right
+    #: failure — silently running on the other profile's account is not.
+    settings_file: str | None = None
     #: Bytes the SDK may buffer for one line of CLI stdout.
     #:
     #: The one field where null does **not** mean "let the CLI decide": the
@@ -179,6 +198,7 @@ class EngineConfig:
             ),
             max_budget_usd=_clean_positive_float(raw, "max_budget_usd"),
             cli_path=_clean_str(raw, "cli_path"),
+            settings_file=_clean_str(raw, "settings_file"),
             max_buffer_size=_clean_buffer_size(raw, "max_buffer_size"),
         )
 
@@ -227,6 +247,7 @@ class EngineConfig:
             "thinking_display": self.thinking_display,
             "max_budget_usd": self.max_budget_usd,
             "cli_path": self.cli_path,
+            "settings_file": self.settings_file,
             "max_buffer_size": self.max_buffer_size,
         }
 
@@ -239,6 +260,22 @@ class EngineConfig:
         has to name, and "whatever the CLI picked" is not nameable.
         """
         return self.permission_mode or "default"
+
+    @property
+    def settings_path(self) -> Path | None:
+        """:attr:`settings_file` as an absolute path, or ``None`` when unset.
+
+        Absolute because the SDK resolves a relative ``settings`` against
+        the session's ``cwd`` — the repo — and one ``engine.json`` serves
+        every repo. Relative paths are anchored at the CLI config dir, so
+        ``"settings.work.json"`` means ``~/.claude/settings.work.json``.
+        """
+        if not self.settings_file:
+            return None
+        path = Path(self.settings_file).expanduser()
+        if not path.is_absolute():
+            path = cli_config_dir() / path
+        return path
 
 
 # ---------------------------------------------------------------------------

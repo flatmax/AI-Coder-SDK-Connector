@@ -128,8 +128,6 @@ PENDING_OPTIONS: dict[str, str] = {
     "`python -m` launch, and the `aic-dc` console script is not one, so "
     "nothing is sent today. Setting it is an outward-facing choice to "
     "identify ourselves to Anthropic, which wants deciding, not defaulting.",
-    "settings": "a path to an alternative settings file. setting_sources "
-    "already loads user/project/local, which is the point (CC-11).",
     "continue_conversation": "resumes the most recent session implicitly. "
     "We pass `resume` with an explicit session ID, which is what the "
     "session browser needs; the implicit form also demands "

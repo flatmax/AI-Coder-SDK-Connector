@@ -129,6 +129,31 @@ const PREFERENCE_CARDS = [
       + ' Omitted sends none. engine.json → thinking_display.',
   },
   {
+    key: 'settings-profile',
+    configType: 'engine',
+    path: ['settings_file'],
+    icon: '🗂️',
+    label: 'Settings profile',
+    control: 'select',
+    fallback: '',
+    // Filled per render from `Settings.list_settings_profiles` — the files
+    // are the user's, so the list cannot be written down here. See
+    // `_cardOptions`.
+    dynamicOptions: 'settingsProfiles',
+    options: [{ value: '', label: 'None — settings.json only' }],
+    applies: 'next-session',
+    // A provider switch is wanted now, not "next time", so the save offers
+    // the restart straight away — through the same confirmation the button
+    // uses, because the restart still drops a hand-set model or mode and
+    // the cost totals. Declined, it is an ordinary next-session save.
+    restartOnChange: true,
+    note: 'Layered over settings.json — offers to restart the session when changed.',
+    title:
+      'A file from ~/.claude layered over settings.json, for switching'
+      + ' between work and home providers without copying files. Keys it'
+      + ' names win; env merges key by key. engine.json → settings_file.',
+  },
+  {
     key: 'doc-enrichment',
     configType: 'app',
     path: ['doc_index', 'keywords_enabled'],
@@ -399,6 +424,12 @@ export class SettingsTab extends RpcMixin(LitElement) {
      * is readable while no engine is connected at all — which is the point,
      * since a consultation runs from inside a *Claude* turn.
      */
+    /**
+     * Settings files found beside ~/.claude/settings.json, by name. Null
+     * until `list_settings_profiles` answers, which keeps the profile
+     * picker's own value showing rather than an empty list.
+     */
+    _settingsProfiles: { type: Array, state: true },
     _consultant: { type: Object, state: true },
     /** True while a `set_consultant_model` call is in flight. */
     _consultantPending: { type: Boolean, state: true },
@@ -1095,6 +1126,7 @@ export class SettingsTab extends RpcMixin(LitElement) {
     this._loadAgyGate();
     this._loadPermissionRules();
     this._loadPreferences();
+    this._loadSettingsProfiles();
   }
 
   /**
@@ -1155,6 +1187,53 @@ export class SettingsTab extends RpcMixin(LitElement) {
       if (entry) next[entry[0]] = entry[1];
     }
     this._prefContent = next;
+  }
+
+  /** Read the settings-profile filenames for the profile picker. */
+  async _loadSettingsProfiles() {
+    if (!this.rpcConnected) return;
+    try {
+      const res = await this.rpcExtract('Settings.list_settings_profiles');
+      if (res && typeof res === 'object' && Array.isArray(res.profiles)) {
+        this._settingsProfiles = res.profiles.filter((n) => typeof n === 'string');
+        return;
+      }
+      console.warn('[settings] list_settings_profiles failed', res?.error);
+    } catch (err) {
+      console.warn('[settings] list_settings_profiles failed', err);
+    }
+  }
+
+  /**
+   * The options one select card offers.
+   *
+   * Static for most cards. The profile picker adds the files found in
+   * ~/.claude, and always the value the file already holds — a path
+   * typed by hand, or a file since deleted, must show as itself rather
+   * than as "None", or the next change elsewhere would look like it
+   * cleared it.
+   */
+  _cardOptions(card) {
+    if (card.dynamicOptions !== 'settingsProfiles') return card.options || [];
+    const options = [...card.options];
+    const seen = new Set(options.map((o) => o.value));
+    for (const name of this._settingsProfiles || []) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      options.push({ value: name, label: name });
+    }
+    const content = this._prefContent[card.configType];
+    if (typeof content === 'string') {
+      const current = readPreference(content, card.path, card.fallback);
+      if (typeof current === 'string' && current && !seen.has(current)) {
+        const missing = Array.isArray(this._settingsProfiles);
+        options.push({
+          value: current,
+          label: missing ? `${current} (not found in ~/.claude)` : current,
+        });
+      }
+    }
+    return options;
   }
 
   /**
@@ -1325,6 +1404,16 @@ export class SettingsTab extends RpcMixin(LitElement) {
         this._pendingFields.add(field);
       }
       this.requestUpdate();
+      if (card.restartOnChange) {
+        const outcome = await this._restartSession({
+          lead: `${card.label}: switch to ${label} and restart the session now?`,
+          refusedLead: `${card.label}: ${label} is saved, but the session was not restarted —`,
+        });
+        // Restarted, or refused with its own toast. Only a decline (or a
+        // restart that could not be offered) falls through to the ordinary
+        // next-session report, which is what the save alone amounts to.
+        if (outcome === 'restarted' || outcome === 'refused') return;
+      }
       this._emitToast(
         `${card.label}: ${label}. Applies when the session next starts —`
         + ' use Restart session below.',
@@ -1364,7 +1453,7 @@ export class SettingsTab extends RpcMixin(LitElement) {
   /** How a written value reads in a sentence. */
   _prefValueLabel(card, value) {
     if (card.control === 'checkbox') return value ? 'on' : 'off';
-    const option = card.options.find((o) => o.value === (value ?? ''));
+    const option = this._cardOptions(card).find((o) => o.value === (value ?? ''));
     return option ? option.label : String(value);
   }
 
@@ -2218,15 +2307,25 @@ export class SettingsTab extends RpcMixin(LitElement) {
    * pending list cannot cover: a model or mode changed by hand this session
    * goes back to what the file says, whether or not this save touched it.
    */
-  async _restartSession() {
-    if (this._restarting || !this.rpcConnected || this._isHost === false) return;
-    if (!window.confirm(this.restartConfirmText())) return;
+  async _restartSession({ lead = '', refusedLead = '' } = {}) {
+    if (this._restarting || !this.rpcConnected || this._isHost === false) {
+      return 'unavailable';
+    }
+    if (!window.confirm(this.restartConfirmText(lead))) return 'declined';
     this._restarting = true;
     try {
       const result = await this.rpcExtract('ClaudeCodeService.restart_session');
       if (result && typeof result === 'object' && result.error) {
-        this._emitToast(result.error, 'error');
-        return;
+        // From a preference card the save itself succeeded, so the refusal
+        // is a warning about *when*, not an error about *whether*. Not
+        // retried: a turn ending later is not consent to restart then.
+        this._emitToast(
+          refusedLead
+            ? `${refusedLead} ${result.error}. It applies when you restart the session.`
+            : result.error,
+          refusedLead ? 'warning' : 'error',
+        );
+        return 'refused';
       }
       // Nothing is waiting any more either way: a restarted session was built
       // from the file, and a cold one has now adopted it.
@@ -2242,8 +2341,10 @@ export class SettingsTab extends RpcMixin(LitElement) {
       // The file may have taken the model back from a mid-session switch. The
       // broadcast says so too, and does not carry the resolution line.
       this._loadModel();
+      return 'restarted';
     } catch (err) {
       this._emitToast(`Restart failed: ${err?.message || err}`, 'error');
+      return 'refused';
     } finally {
       this._restarting = false;
     }
@@ -2253,9 +2354,9 @@ export class SettingsTab extends RpcMixin(LitElement) {
    * The confirmation text. Public for the test that reads it without a
    * `window.confirm` to intercept.
    */
-  restartConfirmText() {
+  restartConfirmText(lead = '') {
     const waiting = [...this._pendingFields].sort();
-    return `Restart the session?\n\n${
+    return `${lead || 'Restart the session?'}\n\n${
       waiting.length
         ? `This applies ${joinFields(waiting)}.`
         : 'This applies engine.json as it is on disk.'
@@ -2496,7 +2597,7 @@ export class SettingsTab extends RpcMixin(LitElement) {
                       @change=${(e) =>
                         this._setPreference(card, e.target.value || null)}
                     >
-                      ${card.options.map(
+                      ${this._cardOptions(card).map(
                         (option) => html`<option
                           value=${option.value}
                           ?selected=${option.value === (state.value ?? '')}
@@ -2504,7 +2605,9 @@ export class SettingsTab extends RpcMixin(LitElement) {
                       )}
                     </select>
                   `}
-              <span class="pref-note">${busy ? 'Saving…' : card.note}</span>
+              <span class="pref-note">${busy
+                ? (this._restarting ? 'Restarting session…' : 'Saving…')
+                : card.note}</span>
             </div>
           `;
         })}
