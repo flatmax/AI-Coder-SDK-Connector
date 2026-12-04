@@ -308,6 +308,113 @@ describe('aic-settings-tab settings profile picker', () => {
     expect(backend.saves[0].content).toContain('"settings_file": null');
   });
 
+  describe('offering the restart on change', () => {
+    let confirmSpy;
+    const PROFILE_SAVED = {
+      compared: true,
+      changed: ['settings_file'],
+      live: [],
+      next_session: ['settings_file'],
+      live_control: {},
+    };
+
+    function setup({ confirm = true, restart } = {}) {
+      confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(confirm);
+      const calls = { restart: 0 };
+      const backend = publishConfigFiles({
+        disposition: PROFILE_SAVED,
+        methods: {
+          ...PROFILES,
+          'ClaudeCodeService.restart_session': () => {
+            calls.restart += 1;
+            return restart ? restart() : { status: 'restarted', session_id: 's' };
+          },
+        },
+      });
+      return { backend, calls };
+    }
+
+    async function pick(el, value) {
+      const select = profileSelect(el);
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+      await settle(el);
+    }
+
+    afterEach(() => confirmSpy?.mockRestore());
+
+    it('saves, asks with the profile named, and restarts on OK', async () => {
+      const { backend, calls } = setup();
+      const toasts = toastSpy();
+      const el = mountTab();
+      await settle(el);
+      await pick(el, 'settings.json.work');
+      expect(backend.saves).toHaveLength(1);
+      expect(confirmSpy).toHaveBeenCalledTimes(1);
+      const asked = confirmSpy.mock.calls[0][0];
+      expect(asked.split('\n')[0]).toBe(
+        'Settings profile: switch to settings.json.work and restart the session now?',
+      );
+      // The same costs the button's confirmation names.
+      expect(asked).toContain('settings_file');
+      expect(asked).toContain('goes back to what engine.json says');
+      expect(calls.restart).toBe(1);
+      expect(toasts.at(-1).message).toContain('Session restarted');
+      expect(el.restartConfirmText()).not.toContain('settings_file');
+    });
+
+    it('declined, it is an ordinary next-session save', async () => {
+      const { backend, calls } = setup({ confirm: false });
+      const toasts = toastSpy();
+      const el = mountTab();
+      await settle(el);
+      await pick(el, 'settings.json.work');
+      expect(backend.saves).toHaveLength(1);
+      expect(calls.restart).toBe(0);
+      expect(toasts.at(-1).message).toContain('Restart session below');
+      expect(el.restartConfirmText()).toContain('settings_file');
+    });
+
+    it('a refusal says the profile is saved, and keeps it waiting', async () => {
+      const { calls } = setup({
+        restart: () => ({ error: 'A turn is still running', reason: 'turn_in_progress' }),
+      });
+      const toasts = toastSpy();
+      const el = mountTab();
+      await settle(el);
+      await pick(el, 'settings.json.work');
+      expect(calls.restart).toBe(1);
+      expect(toasts.at(-1).type).toBe('warning');
+      expect(toasts.at(-1).message).toContain('is saved');
+      expect(toasts.at(-1).message).toContain('A turn is still running');
+      expect(el.restartConfirmText()).toContain('settings_file');
+    });
+
+    it('does not ask when the file already said so', async () => {
+      confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+      publishConfigFiles({
+        disposition: { ...PROFILE_SAVED, changed: [], next_session: [] },
+        methods: PROFILES,
+      });
+      const el = mountTab();
+      await settle(el);
+      await pick(el, 'settings.json.work');
+      expect(confirmSpy).not.toHaveBeenCalled();
+    });
+
+    it('leaves the other next-session cards alone', async () => {
+      const { calls } = setup();
+      const el = mountTab();
+      await settle(el);
+      const select = thinkingSelect(el);
+      select.value = 'omitted';
+      select.dispatchEvent(new Event('change'));
+      await settle(el);
+      expect(confirmSpy).not.toHaveBeenCalled();
+      expect(calls.restart).toBe(0);
+    });
+  });
+
   it('shows a configured file that is not on disk as itself, marked', async () => {
     // Rendering it as "None" would make the next gesture look like it
     // cleared a value the user never touched.

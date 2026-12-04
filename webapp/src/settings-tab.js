@@ -142,7 +142,12 @@ const PREFERENCE_CARDS = [
     dynamicOptions: 'settingsProfiles',
     options: [{ value: '', label: 'None — settings.json only' }],
     applies: 'next-session',
-    note: 'Layered over settings.json when the CLI starts — restart the session to apply it.',
+    // A provider switch is wanted now, not "next time", so the save offers
+    // the restart straight away — through the same confirmation the button
+    // uses, because the restart still drops a hand-set model or mode and
+    // the cost totals. Declined, it is an ordinary next-session save.
+    restartOnChange: true,
+    note: 'Layered over settings.json — offers to restart the session when changed.',
     title:
       'A file from ~/.claude layered over settings.json, for switching'
       + ' between work and home providers without copying files. Keys it'
@@ -1399,6 +1404,16 @@ export class SettingsTab extends RpcMixin(LitElement) {
         this._pendingFields.add(field);
       }
       this.requestUpdate();
+      if (card.restartOnChange) {
+        const outcome = await this._restartSession({
+          lead: `${card.label}: switch to ${label} and restart the session now?`,
+          refusedLead: `${card.label}: ${label} is saved, but the session was not restarted —`,
+        });
+        // Restarted, or refused with its own toast. Only a decline (or a
+        // restart that could not be offered) falls through to the ordinary
+        // next-session report, which is what the save alone amounts to.
+        if (outcome === 'restarted' || outcome === 'refused') return;
+      }
       this._emitToast(
         `${card.label}: ${label}. Applies when the session next starts —`
         + ' use Restart session below.',
@@ -2292,15 +2307,25 @@ export class SettingsTab extends RpcMixin(LitElement) {
    * pending list cannot cover: a model or mode changed by hand this session
    * goes back to what the file says, whether or not this save touched it.
    */
-  async _restartSession() {
-    if (this._restarting || !this.rpcConnected || this._isHost === false) return;
-    if (!window.confirm(this.restartConfirmText())) return;
+  async _restartSession({ lead = '', refusedLead = '' } = {}) {
+    if (this._restarting || !this.rpcConnected || this._isHost === false) {
+      return 'unavailable';
+    }
+    if (!window.confirm(this.restartConfirmText(lead))) return 'declined';
     this._restarting = true;
     try {
       const result = await this.rpcExtract('ClaudeCodeService.restart_session');
       if (result && typeof result === 'object' && result.error) {
-        this._emitToast(result.error, 'error');
-        return;
+        // From a preference card the save itself succeeded, so the refusal
+        // is a warning about *when*, not an error about *whether*. Not
+        // retried: a turn ending later is not consent to restart then.
+        this._emitToast(
+          refusedLead
+            ? `${refusedLead} ${result.error}. It applies when you restart the session.`
+            : result.error,
+          refusedLead ? 'warning' : 'error',
+        );
+        return 'refused';
       }
       // Nothing is waiting any more either way: a restarted session was built
       // from the file, and a cold one has now adopted it.
@@ -2316,8 +2341,10 @@ export class SettingsTab extends RpcMixin(LitElement) {
       // The file may have taken the model back from a mid-session switch. The
       // broadcast says so too, and does not carry the resolution line.
       this._loadModel();
+      return 'restarted';
     } catch (err) {
       this._emitToast(`Restart failed: ${err?.message || err}`, 'error');
+      return 'refused';
     } finally {
       this._restarting = false;
     }
@@ -2327,9 +2354,9 @@ export class SettingsTab extends RpcMixin(LitElement) {
    * The confirmation text. Public for the test that reads it without a
    * `window.confirm` to intercept.
    */
-  restartConfirmText() {
+  restartConfirmText(lead = '') {
     const waiting = [...this._pendingFields].sort();
-    return `Restart the session?\n\n${
+    return `${lead || 'Restart the session?'}\n\n${
       waiting.length
         ? `This applies ${joinFields(waiting)}.`
         : 'This applies engine.json as it is on disk.'
@@ -2578,7 +2605,9 @@ export class SettingsTab extends RpcMixin(LitElement) {
                       )}
                     </select>
                   `}
-              <span class="pref-note">${busy ? 'Saving…' : card.note}</span>
+              <span class="pref-note">${busy
+                ? (this._restarting ? 'Restarting session…' : 'Saving…')
+                : card.note}</span>
             </div>
           `;
         })}
