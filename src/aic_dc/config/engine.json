@@ -6,5 +6,6 @@
   "thinking_display": null,
   "max_budget_usd": null,
   "cli_path": null,
+  "settings_file": null,
   "max_buffer_size": null
 }

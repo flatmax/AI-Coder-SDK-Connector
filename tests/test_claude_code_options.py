@@ -198,7 +198,8 @@ class TestFileCheckpointing:
 
 class TestNullMeansOmit:
     @pytest.mark.parametrize(
-        "key", ["model", "effort", "max_budget_usd", "thinking", "cli_path"]
+        "key",
+        ["model", "effort", "max_budget_usd", "thinking", "cli_path", "settings"],
     )
     def test_null_config_omits_the_key(self, kwargs, key):
         """Passing None would pin today's CLI default into our code."""
@@ -226,6 +227,18 @@ class TestNullMeansOmit:
 # ---------------------------------------------------------------------------
 # Populated config
 # ---------------------------------------------------------------------------
+
+
+class TestSettingsProfile:
+    def test_the_profile_is_passed_as_an_absolute_path(self, tmp_path, monkeypatch):
+        """Layered over setting_sources, not instead of them."""
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        kwargs = build_option_kwargs(
+            repo_root=tmp_path / "repo",
+            config=EngineConfig(settings_file="settings.work.json"),
+        )
+        assert kwargs["settings"] == str(tmp_path / "settings.work.json")
+        assert kwargs["setting_sources"] == ["user", "project", "local"]
 
 
 class TestPopulatedConfig:

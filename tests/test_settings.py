@@ -966,3 +966,46 @@ class TestTheAgyGateSurface:
         settings._collab = _StubCollab(is_localhost=False)
         _assert_restricted(settings.install_agy_gate())
         _assert_restricted(settings.uninstall_agy_gate())
+
+
+# ---------------------------------------------------------------------------
+# Settings profiles
+# ---------------------------------------------------------------------------
+
+
+class TestListSettingsProfiles:
+    """The profile picker's list: names of settings copies, never contents."""
+
+    @pytest.fixture
+    def claude_dir(self, tmp_path, monkeypatch):
+        path = tmp_path / "claude"
+        path.mkdir()
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(path))
+        return path
+
+    def test_lists_both_naming_styles_and_skips_the_base(self, settings, claude_dir):
+        for name in (
+            "settings.json",
+            "settings.local.json",
+            "settings.json.work",
+            "settings.home.json",
+            "credentials.json",
+            "stats-cache.json",
+        ):
+            (claude_dir / name).write_text('{"env": {"SECRET": "x"}}')
+        (claude_dir / "settings.json.dir").mkdir()
+
+        report = settings.list_settings_profiles()
+
+        assert report["profiles"] == ["settings.home.json", "settings.json.work"]
+        assert "SECRET" not in repr(report)
+
+    def test_a_missing_config_dir_is_an_empty_list(self, settings, claude_dir):
+        claude_dir.rmdir()
+        assert settings.list_settings_profiles()["profiles"] == []
+
+    def test_a_collaborator_cannot_list_them(self, config, claude_dir):
+        (claude_dir / "settings.json.work").write_text("{}")
+        svc = Settings(config)
+        svc._collab = _StubCollab(is_localhost=False)
+        assert "error" in svc.list_settings_profiles()

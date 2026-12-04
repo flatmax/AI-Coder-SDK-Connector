@@ -383,7 +383,13 @@ def _one_shot_options(service: ClaudeCodeService, prompt: str) -> Any:
     # provider in `.claude/settings.json` alone is not covered here, and
     # merging the scopes ourselves would mean reimplementing the CLI's
     # precedence rules against a diff nobody would see them applied to.
-    settings = user_settings_file()
+    #
+    # An `engine.json` `settings_file` replaces it rather than joining it,
+    # for the same one-file reason: the profile is where the user put the
+    # provider they switched to, and `settings.json` is the base it was
+    # layered over. A profile that leaves the provider to the base is the
+    # one shape this misses — the live session sees both, this sees one.
+    settings = service.engine_config.settings_path or user_settings_file()
     if settings is not None:
         kwargs["settings"] = str(settings)
     # The same binary the live session version-checked, when there is one.

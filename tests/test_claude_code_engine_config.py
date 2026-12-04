@@ -43,6 +43,7 @@ class TestDefaults:
             "thinking_display": None,
             "max_budget_usd": None,
             "cli_path": None,
+            "settings_file": None,
             "max_buffer_size": None,
         }
 
@@ -245,3 +246,40 @@ class TestLoad:
         )
         (tmp_path / "engine.json").write_text(json.dumps(original.to_dict()))
         assert EngineConfig.load(tmp_path) == original
+
+
+# ---------------------------------------------------------------------------
+# settings_file
+# ---------------------------------------------------------------------------
+
+
+class TestSettingsFile:
+    """The profile switch: one file layered over ``~/.claude/settings.json``."""
+
+    def test_unset_is_no_path(self):
+        assert EngineConfig().settings_path is None
+
+    def test_read_from_the_file(self):
+        config = EngineConfig.from_dict({"settings_file": "/etc/claude/work.json"})
+        assert config.settings_file == "/etc/claude/work.json"
+
+    def test_tilde_is_expanded(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        config = EngineConfig(settings_file="~/.claude/settings.work.json")
+        assert config.settings_path == tmp_path / ".claude/settings.work.json"
+
+    def test_relative_is_anchored_at_the_cli_config_dir(self, monkeypatch, tmp_path):
+        """Not the repo: the SDK would read a relative path against ``cwd``,
+        and one engine.json serves every repo."""
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        config = EngineConfig(settings_file="settings.work.json")
+        assert config.settings_path == tmp_path / "settings.work.json"
+
+    def test_a_missing_file_is_still_a_path(self, tmp_path):
+        """The CLI refuses to start on it, which beats running on the other
+        profile's account."""
+        missing = tmp_path / "nope.json"
+        assert EngineConfig(settings_file=str(missing)).settings_path == missing
+
+    def test_blank_is_dropped(self):
+        assert EngineConfig.from_dict({"settings_file": "  "}).settings_file is None

@@ -56,6 +56,9 @@ const _MODEL_DEFAULTS = {
     inherit_value: 'auto',
     models: [],
   }),
+  // The profile picker's list, read on every mount. Empty, so the picker
+  // offers only "None" unless a test gives it files.
+  'Settings.list_settings_profiles': () => ({ config_dir: '~/.claude', profiles: [] }),
 };
 
 function publishFakeRpc(methods) {
@@ -253,13 +256,84 @@ afterEach(() => {
   while (_toastCleanups.length) _toastCleanups.pop()();
 });
 
+function profileSelect(el) {
+  return el.shadowRoot.querySelector('.pref-card[data-pref="settings-profile"] select');
+}
+
+const PROFILES = {
+  'Settings.list_settings_profiles': () => ({
+    config_dir: '~/.claude',
+    profiles: ['settings.json.personal', 'settings.json.work'],
+  }),
+};
+
+describe('aic-settings-tab settings profile picker', () => {
+  it('offers None plus every profile file found', async () => {
+    publishConfigFiles({ methods: PROFILES });
+    const el = mountTab();
+    await settle(el);
+    const values = [...profileSelect(el).options].map((o) => o.value);
+    expect(values).toEqual(['', 'settings.json.personal', 'settings.json.work']);
+    expect(profileSelect(el).value).toBe('');
+  });
+
+  it('writes settings_file and leaves the rest of the file alone', async () => {
+    const backend = publishConfigFiles({ methods: PROFILES });
+    const el = mountTab();
+    await settle(el);
+    const select = profileSelect(el);
+    select.value = 'settings.json.work';
+    select.dispatchEvent(new Event('change'));
+    await settle(el);
+    expect(backend.saves).toHaveLength(1);
+    expect(backend.saves[0].key).toBe('engine');
+    expect(backend.saves[0].content).toContain('"settings_file": "settings.json.work"');
+    expect(backend.saves[0].content).toContain('"thinking_display": null');
+  });
+
+  it('choosing None writes null, not an empty string', async () => {
+    const backend = publishConfigFiles({
+      methods: PROFILES,
+      files: {
+        engine: ENGINE_CONTENT.replace('"model": null', '"settings_file": "settings.json.work",\n  "model": null'),
+      },
+    });
+    const el = mountTab();
+    await settle(el);
+    expect(profileSelect(el).value).toBe('settings.json.work');
+    const select = profileSelect(el);
+    select.value = '';
+    select.dispatchEvent(new Event('change'));
+    await settle(el);
+    expect(backend.saves[0].content).toContain('"settings_file": null');
+  });
+
+  it('shows a configured file that is not on disk as itself, marked', async () => {
+    // Rendering it as "None" would make the next gesture look like it
+    // cleared a value the user never touched.
+    publishConfigFiles({
+      methods: PROFILES,
+      files: {
+        engine: ENGINE_CONTENT.replace('"model": null', '"settings_file": "/elsewhere/gone.json",\n  "model": null'),
+      },
+    });
+    const el = mountTab();
+    await settle(el);
+    const select = profileSelect(el);
+    expect(select.value).toBe('/elsewhere/gone.json');
+    const option = [...select.options].find((o) => o.value === '/elsewhere/gone.json');
+    expect(option.textContent).toContain('not found');
+  });
+});
+
 describe('aic-settings-tab preference cards', () => {
   it('renders one card per preference, and none of the deleted toggle', async () => {
     publishConfigFiles();
     const el = mountTab();
     await settle(el);
-    expect(prefCards(el)).toHaveLength(3);
+    expect(prefCards(el)).toHaveLength(4);
     expect(el.shadowRoot.textContent).toContain('Thinking display');
+    expect(el.shadowRoot.textContent).toContain('Settings profile');
     expect(el.shadowRoot.textContent).toContain('Doc enrichment');
     // AG-17. Third because it is a policy rather than a preference, and
     // it is on this grid rather than beside the engine selector because

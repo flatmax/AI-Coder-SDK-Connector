@@ -129,6 +129,26 @@ const PREFERENCE_CARDS = [
       + ' Omitted sends none. engine.json → thinking_display.',
   },
   {
+    key: 'settings-profile',
+    configType: 'engine',
+    path: ['settings_file'],
+    icon: '🗂️',
+    label: 'Settings profile',
+    control: 'select',
+    fallback: '',
+    // Filled per render from `Settings.list_settings_profiles` — the files
+    // are the user's, so the list cannot be written down here. See
+    // `_cardOptions`.
+    dynamicOptions: 'settingsProfiles',
+    options: [{ value: '', label: 'None — settings.json only' }],
+    applies: 'next-session',
+    note: 'Layered over settings.json when the CLI starts — restart the session to apply it.',
+    title:
+      'A file from ~/.claude layered over settings.json, for switching'
+      + ' between work and home providers without copying files. Keys it'
+      + ' names win; env merges key by key. engine.json → settings_file.',
+  },
+  {
     key: 'doc-enrichment',
     configType: 'app',
     path: ['doc_index', 'keywords_enabled'],
@@ -399,6 +419,12 @@ export class SettingsTab extends RpcMixin(LitElement) {
      * is readable while no engine is connected at all — which is the point,
      * since a consultation runs from inside a *Claude* turn.
      */
+    /**
+     * Settings files found beside ~/.claude/settings.json, by name. Null
+     * until `list_settings_profiles` answers, which keeps the profile
+     * picker's own value showing rather than an empty list.
+     */
+    _settingsProfiles: { type: Array, state: true },
     _consultant: { type: Object, state: true },
     /** True while a `set_consultant_model` call is in flight. */
     _consultantPending: { type: Boolean, state: true },
@@ -1095,6 +1121,7 @@ export class SettingsTab extends RpcMixin(LitElement) {
     this._loadAgyGate();
     this._loadPermissionRules();
     this._loadPreferences();
+    this._loadSettingsProfiles();
   }
 
   /**
@@ -1155,6 +1182,53 @@ export class SettingsTab extends RpcMixin(LitElement) {
       if (entry) next[entry[0]] = entry[1];
     }
     this._prefContent = next;
+  }
+
+  /** Read the settings-profile filenames for the profile picker. */
+  async _loadSettingsProfiles() {
+    if (!this.rpcConnected) return;
+    try {
+      const res = await this.rpcExtract('Settings.list_settings_profiles');
+      if (res && typeof res === 'object' && Array.isArray(res.profiles)) {
+        this._settingsProfiles = res.profiles.filter((n) => typeof n === 'string');
+        return;
+      }
+      console.warn('[settings] list_settings_profiles failed', res?.error);
+    } catch (err) {
+      console.warn('[settings] list_settings_profiles failed', err);
+    }
+  }
+
+  /**
+   * The options one select card offers.
+   *
+   * Static for most cards. The profile picker adds the files found in
+   * ~/.claude, and always the value the file already holds — a path
+   * typed by hand, or a file since deleted, must show as itself rather
+   * than as "None", or the next change elsewhere would look like it
+   * cleared it.
+   */
+  _cardOptions(card) {
+    if (card.dynamicOptions !== 'settingsProfiles') return card.options || [];
+    const options = [...card.options];
+    const seen = new Set(options.map((o) => o.value));
+    for (const name of this._settingsProfiles || []) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      options.push({ value: name, label: name });
+    }
+    const content = this._prefContent[card.configType];
+    if (typeof content === 'string') {
+      const current = readPreference(content, card.path, card.fallback);
+      if (typeof current === 'string' && current && !seen.has(current)) {
+        const missing = Array.isArray(this._settingsProfiles);
+        options.push({
+          value: current,
+          label: missing ? `${current} (not found in ~/.claude)` : current,
+        });
+      }
+    }
+    return options;
   }
 
   /**
@@ -1364,7 +1438,7 @@ export class SettingsTab extends RpcMixin(LitElement) {
   /** How a written value reads in a sentence. */
   _prefValueLabel(card, value) {
     if (card.control === 'checkbox') return value ? 'on' : 'off';
-    const option = card.options.find((o) => o.value === (value ?? ''));
+    const option = this._cardOptions(card).find((o) => o.value === (value ?? ''));
     return option ? option.label : String(value);
   }
 
@@ -2496,7 +2570,7 @@ export class SettingsTab extends RpcMixin(LitElement) {
                       @change=${(e) =>
                         this._setPreference(card, e.target.value || null)}
                     >
-                      ${card.options.map(
+                      ${this._cardOptions(card).map(
                         (option) => html`<option
                           value=${option.value}
                           ?selected=${option.value === (state.value ?? '')}

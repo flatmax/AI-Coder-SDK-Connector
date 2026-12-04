@@ -706,6 +706,7 @@ function settingsRpc() {
       thinking_display: 'summarized',
       max_budget_usd: null,
       cli_path: null,
+      settings_file: null,
       max_buffer_size: 33554432,
     }, null, 2),
     app: JSON.stringify({
@@ -747,6 +748,10 @@ function settingsRpc() {
       ],
     }),
     'Settings.get_agy_gate': () => ({ state: 'current' }),
+    'Settings.list_settings_profiles': () => ({
+      config_dir: '~/.claude',
+      profiles: ['settings.json.personal', 'settings.json.work'],
+    }),
     'Settings.get_permission_rules': () => ([
       { id: 'rule-1', label: 'Bash(npm run test:*)' },
       { id: 'rule-2', label: 'Read(//home/you/repo/**)' },

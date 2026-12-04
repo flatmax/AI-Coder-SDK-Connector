@@ -363,7 +363,7 @@ views want consistency. Only the housekeeping behind the second event has change
 ### Restart is the only thing that applies an option
 
 Options are assembled **once**, at connect (§ Session Options), and only `permission_mode` and `model`
-have live setters. So every other field in `engine.json` — `effort`, `thinking_display`, `cli_path`,
+have live setters. So every other field in `engine.json` — `effort`, `thinking_display`, `cli_path`, `settings_file`,
 `max_budget_usd`, `max_buffer_size` — is applied by replacing the subprocess or not at all. That is
 what `restart_session()` is: a disconnect, a re-read of the file, and a reconnect. It is the same
 mechanism as a server restart, aimed at the config rather than at a crash.
