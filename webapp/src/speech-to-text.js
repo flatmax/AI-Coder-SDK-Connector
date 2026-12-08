@@ -35,6 +35,8 @@
 
 import { LitElement, css, html } from 'lit';
 
+import { speechLanguage } from './speech-language.js';
+
 /**
  * Auto-restart delay after an utterance ends. Small
  * enough to feel continuous, large enough to avoid
@@ -241,12 +243,12 @@ export class SpeechToText extends LitElement {
     // with predictable utterance boundaries.
     rec.continuous = false;
     rec.interimResults = false;
-    // Use the browser's configured locale. Users in
-    // non-English locales get the right recognition
-    // model automatically.
-    if (typeof navigator !== 'undefined' && navigator.language) {
-      rec.lang = navigator.language;
-    }
+    // The Settings tab's speech language, else the
+    // browser's. Read per cycle rather than once per
+    // toggle, so a change lands on the next utterance
+    // of a dictation already running.
+    const lang = speechLanguage();
+    if (lang) rec.lang = lang;
     rec.onaudiostart = () => {
       // Audio capture started but no speech detected yet.
       if (this._active) this._state = 'listening';

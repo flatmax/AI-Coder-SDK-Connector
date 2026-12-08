@@ -187,6 +187,39 @@ describe('SpeechToText toggle', () => {
     expect(rec.lang).toBe(navigator.language);
   });
 
+  it('uses the Settings speech language over the browser', async () => {
+    localStorage.setItem('aic-dc-speech-language', 'en-AU');
+    try {
+      const el = mountSpeech();
+      await settle(el);
+      el.toggle();
+      await settle(el);
+      expect(latestInstance().lang).toBe('en-AU');
+    } finally {
+      localStorage.removeItem('aic-dc-speech-language');
+    }
+  });
+
+  it('picks up a language change on the next cycle of a running dictation', async () => {
+    vi.useFakeTimers();
+    try {
+      const el = mountSpeech();
+      await el.updateComplete;
+      el.toggle();
+      const first = latestInstance();
+      expect(first.lang).toBe(navigator.language);
+      localStorage.setItem('aic-dc-speech-language', 'en-AU');
+      first.onend();
+      vi.advanceTimersByTime(_RESTART_DELAY_MS + 1);
+      const second = latestInstance();
+      expect(second).not.toBe(first);
+      expect(second.lang).toBe('en-AU');
+    } finally {
+      localStorage.removeItem('aic-dc-speech-language');
+      vi.useRealTimers();
+    }
+  });
+
   it('second click stops the session', async () => {
     const el = mountSpeech();
     await settle(el);

@@ -34,7 +34,7 @@ A dedicated component rendered inside the chat input area. Hosted by the chat pa
 
 - Continuous flag set to false (the auto-restart loop provides the continuous feel)
 - Interim results disabled — only final transcripts are emitted
-- Language follows the browser's configured language
+- Language is the speech language (§ Speech Language below), read afresh for every recognition cycle — so a change made while dictation runs lands on the next utterance
 
 Why not use the API's native continuous mode — it produces inconsistent silence handling across browsers; the explicit auto-restart loop gives more predictable behavior and lets the component detect speech boundaries reliably.
 
@@ -202,13 +202,41 @@ Previous is disabled at the first sentence; next is disabled at the last.
 ## Browser Compatibility
 
 - Requires both the synthesis queue and the utterance constructor; when either is absent, the speaker button is hidden and read requests are no-ops (a one-time warning toast may inform the user)
-- Synthesis language follows the browser locale so the default voice fits the user's language
+- Synthesis language is the speech language (§ Speech Language), read per utterance — which under the player is per sentence — so the default voice fits the user's language
 - No fallback when unsupported — messages remain fully readable on screen
 
 ## Lifecycle and Cleanup
 
 - Stopping playback (close button, active-speaker click, or queue end) returns the player to idle, which hides the transport and clears every speaker toggle
 - When the chat panel disconnects (tab close, navigation, teardown) it stops the player so synthesis doesn't continue reading into a torn-down UI, mirroring the dictation side's microphone release
+
+---
+
+# Speech Language
+
+**Built 2026-12-08.** One language for both features, owned by `webapp/src/speech-language.js` and
+chosen in the Settings tab ([`settings.md` § Speech Language](settings.md#speech-language)).
+
+- **The stored choice, else `navigator.language`.** The choice is a BCP-47 tag in `localStorage`
+  (`aic-dc-speech-language`); absent means "follow the browser", which is what both features did before
+  the choice existed
+- **The region is the accent.** For recognition `en-AU`, `en-GB` and `en-US` are different
+  recognisers, not one English with a spelling preference — the region tag is the only accent control
+  the Web Speech API has. They also spell differently in what they return
+- **Per browser, not per install.** It is about the voice at the microphone. A collaborator on another
+  machine has their own accent and their own browser, so the choice is never written to `app.json`
+- **Read at the point of use, never cached.** Each recognition cycle and each spoken sentence asks for
+  it, so a change needs no notification to reach a dictation or a read already running
+- **A malformed stored tag is ignored**, falling back to the browser's. localStorage is editable from
+  the console, and a bad tag handed to the recogniser fails as `language-not-supported` mid-dictation
+  rather than where it was set
+
+Why it exists: `navigator.language` is the browser's answer, and the browser-side routes to changing it
+are platform-dependent — Chrome can take it from its interface language, which follows the system
+locale. A user who wanted Australian English dictation found Chrome reporting `en-GB`, with nothing on
+screen saying so and nothing in the app able to change it. Whether reordering Chrome's preferred
+languages would also have moved it was not measured; the choice here makes that question moot rather
+than answering it.
 
 ---
 
@@ -224,6 +252,7 @@ Previous is disabled at the first sentence; next is disabled at the last.
 - The toggle button is hidden in browsers that do not support speech recognition
 - Recognition errors always revert the LED to inactive state
 - Auto-restart loop only continues while the user has the toggle on — stops immediately when toggled off
+- Every recognition cycle uses the speech language as it is when the cycle starts — never a value captured when the toggle was pressed
 
 ### Read Aloud
 

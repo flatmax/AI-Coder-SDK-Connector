@@ -13,8 +13,9 @@ than one that says so.
 > **Parts of this file are ahead of the build.** The tab renders a toolbar, a one-row info banner, the
 > model panel, a two-card grid, an inline editor, the per-field save disposition (§ Save Behavior) and
 > the restart control that applies what a save could not (§ Session Controls), the session-storage
-> figure beside it (§ Session Controls, built 2026-08-29), and the retired-files
-> note (§ Deleted cards, built 2026-08-28). What remains
+> figure beside it (§ Session Controls, built 2026-08-29), the retired-files
+> note (§ Deleted cards, built 2026-08-28), and the speech language panel (§ Speech Language, built
+> 2026-12-08). What remains
 > specified-but-unbuilt is now only one preference card — Deny-read scope
 > (§ Preference Cards), which waits on the prompt it would reset. It is
 > classified in
@@ -41,6 +42,8 @@ than one that says so.
 - Info banner at top — config directory
 - Model panel — the model in force and a switch for it, between the banner and the grid and
   deliberately **outside** it (see § Model Panel)
+- Speech language panel — below the model panels, outside the grid for its own reasons (see § Speech
+  Language)
 - Card grid — one card per whitelisted config type, plus preference cards
 - Inline editor area below the grid — shown when a card is selected
 - Active card visually highlighted when its editor is open
@@ -125,6 +128,37 @@ The reason it survived a fix is worth recording with it: the tests asserted on `
 as received, and never on the rendered `<option>` set — so both suites stayed green across both
 reports. They now assert on what is on screen. See
 [`../plan-ag/delivery.md` § Closed: the model picker was empty because `models` was the wrong shape](../plan-ag/delivery.md).
+
+## Speech Language
+
+**Built 2026-12-08.** The language dictation listens for and read-aloud speaks in, stated and
+switchable. The mechanism and its rules are [`speech.md` § Speech Language](speech.md#speech-language);
+this section is about why it sits on this tab the way it does.
+
+It was asked for in those words — *"perhaps the UI should state what the language is in the settings"* —
+after a user wanting Australian English dictation had to open the devtools console to learn the
+browser was supplying `en-GB`. So the **statement** is the first job and the switch the second:
+
+1. **The control** — "Browser default (`<tag>`)" first, then the offered languages by name with their
+   tags. The browser's own tag and any stored choice are always on the list, so neither can be in force
+   without being shown
+2. **The resolution** — `in use → <tag> · <name>`, in the model panel's monospace line
+3. **The note** — whether that came from the browser or was chosen here (naming the browser value a
+   choice replaced, so both are on screen), that the region tag *is* the accent, that it applies from
+   the next utterance or sentence, and that it is stored in this browser only
+
+**A panel, not a preference card**, because it breaks all three of the grid's promises: it writes no
+config file, so there is no textarea it is a shortcut for; it lands on the next utterance rather than the
+next session; and it is per-browser rather than per-install. The same reasoning that moved the
+permission chime out of this tab would send it to the surface it governs, but it governs two — the
+composer's mic and every message's speaker — so, like Deny-read scope before it was declined, there is no
+local place to put it.
+
+**The select shows what was stored, not what was picked.** A browser blocking localStorage leaves the
+select on the value still in force, with a warning toast — a select showing `en-AU` over a recogniser
+still listening for `en-GB` is the silent mismatch this panel exists to end.
+
+**Hidden when the browser has neither speech API**, like the mic and speaker buttons it serves.
 
 ## Config Cards
 
@@ -449,6 +483,8 @@ When collaboration mode is active and the client is non-localhost:
   mutation twice over — it replaces the host's CLI subprocess and can take the model and permission mode
   back to what the file says — and the collaboration policy puts engine mutations on localhost. The RPC
   gates too; the disabled button only narrows what is offered
+- The speech language stays **enabled**. It is stored in the participant's own browser and changes nothing
+  on the host — their microphone, their accent
 - The model select is disabled, and the panel says why. `get_model` is read-only, though, so a
   participant still sees which model is answering: without it they could not tell why a turn came back
   cheaper, faster or worse than the last one
@@ -505,5 +541,7 @@ Controls.
   `default` in place of "no model pinned"
 - The model select shows what is in force, not what was clicked: it moves on the RPC reply, and a
   refused switch leaves it where it was
+- The speech language panel always states the language speech is using and where it came from — the
+  browser or a choice made here — and never shows a choice that was not stored
 - The model list belongs to the engine that answered for it. An engine change clears it and re-reads
   it, so no model name is ever offered for an engine that would reject it

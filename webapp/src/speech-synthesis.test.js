@@ -158,6 +158,16 @@ describe('speakText', () => {
     expect(latestUtterance().lang).toBe(navigator.language);
   });
 
+  it('uses the Settings speech language over the browser', () => {
+    localStorage.setItem('aic-dc-speech-language', 'en-AU');
+    try {
+      speakText('hi');
+      expect(latestUtterance().lang).toBe('en-AU');
+    } finally {
+      localStorage.removeItem('aic-dc-speech-language');
+    }
+  });
+
   it('applies rate and pitch options when given', () => {
     speakText('hi', { rate: 1.5, pitch: 0.8 });
     expect(latestUtterance().rate).toBe(1.5);
