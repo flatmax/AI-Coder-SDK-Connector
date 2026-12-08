@@ -52,6 +52,15 @@ import {
   supports,
 } from './engine-capabilities.js';
 import { readPreference, writePreference } from './settings-preferences.js';
+import {
+  browserSpeechLanguage,
+  setSpeechLanguageOverride,
+  speechLanguageChoices,
+  speechLanguageName,
+  speechLanguageOverride,
+} from './speech-language.js';
+import { isSpeechSynthesisSupported } from './speech-synthesis.js';
+import { SpeechToText } from './speech-to-text.js';
 
 /**
  * Config cards — one per whitelisted type. The `key` field
@@ -526,6 +535,12 @@ export class SettingsTab extends RpcMixin(LitElement) {
     _prefContent: { type: Object, state: true },
     /** The preference card whose write is in flight, or null. */
     _prefPending: { type: String, state: true },
+    /**
+     * The speech language chosen in this browser, or '' for "the
+     * browser's own". localStorage, not a file — see
+     * `_renderSpeechLanguagePanel`.
+     */
+    _speechLang: { type: String, state: true },
   };
 
   static styles = css`
@@ -1080,6 +1095,7 @@ export class SettingsTab extends RpcMixin(LitElement) {
     this._editorFlash = false;
     this._prefContent = {};
     this._prefPending = null;
+    this._speechLang = speechLanguageOverride();
     /** Pending flash-clear timer, so a second route restarts it. */
     this._flashTimer = null;
     // Bound so add/removeEventListener find the same reference.
@@ -1154,6 +1170,9 @@ export class SettingsTab extends RpcMixin(LitElement) {
     // another surface, and coming back here is when the new number is worth
     // a round trip. Nothing pushes the size, so nothing else would correct it.
     this._loadStorage();
+    // Another window of this browser can have changed it, and it costs a
+    // localStorage read rather than a round trip.
+    this._speechLang = speechLanguageOverride();
   }
 
   /**
@@ -2462,6 +2481,7 @@ export class SettingsTab extends RpcMixin(LitElement) {
 
       ${this._renderModelPanel()}
       ${this._renderConsultantPanel()}
+      ${this._renderSpeechLanguagePanel()}
 
       ${this._renderPreferenceCards()}
 
@@ -2958,6 +2978,96 @@ export class SettingsTab extends RpcMixin(LitElement) {
         </p>
       </div>
     `;
+  }
+
+  /**
+   * The language dictation and read-aloud use, said out loud.
+   *
+   * `specs5/5-webapp/settings.md` § Speech Language. Before this the
+   * answer was `navigator.language` and nothing on screen said so: a user
+   * asking whether dictation was accent-specific had to open the console
+   * to learn it was `en-GB`, and then had no way in the app to make it
+   * `en-AU`.
+   *
+   * A panel rather than a preference card, because it breaks all three of
+   * the things the card grid promises: it writes no config file (so there
+   * is no textarea it is a shortcut for), it lands on the next utterance
+   * rather than the next session, and it is per-browser rather than
+   * per-install. That last one is also why it stays enabled for a
+   * non-host participant — it is their microphone and their localStorage,
+   * and nothing on the host changes.
+   *
+   * Hidden when the browser has neither speech API, matching the mic and
+   * speaker buttons: a language for features that are not on screen is a
+   * control over nothing.
+   */
+  _renderSpeechLanguagePanel() {
+    if (!SpeechToText.isSupported && !isSpeechSynthesisSupported()) return '';
+    const browser = browserSpeechLanguage();
+    const chosen = this._speechLang;
+    const inUse = chosen || browser;
+    return html`
+      <div class="model-panel speech-language-panel" role="group" aria-label="Speech language">
+        <div class="model-head">
+          <span class="model-title">🗣️ Speech language</span>
+          <select
+            class="model-select speech-language-select"
+            .value=${chosen}
+            autocomplete="off"
+            aria-label="Speech language"
+            title="The language dictation listens for and read-aloud speaks in"
+            @change=${(e) => this._onSpeechLanguageSelect(e)}
+          >
+            <option value="" ?selected=${!chosen}>
+              Browser default${browser ? ` (${browser})` : ''}
+            </option>
+            ${speechLanguageChoices().map(
+              (option) => html`<option
+                value=${option.value}
+                ?selected=${option.value === chosen}
+              >${option.label}</option>`,
+            )}
+          </select>
+        </div>
+        ${inUse
+          ? html`<div class="model-resolved">
+              in use → ${inUse} · ${speechLanguageName(inUse)}
+            </div>`
+          : ''}
+        <p class="model-note">
+          ${chosen
+            ? html`Chosen here, in place of the browser's
+                ${browser ? html`<code>${browser}</code>` : 'language'}. `
+            : html`Following the browser, which reports
+                ${browser ? html`<code>${browser}</code>` : 'no language'}. `}
+          The region is the accent: <code>en-AU</code> and
+          <code>en-US</code> are different recognisers, and spell differently.
+          Used by dictation and read-aloud, from the <strong>next</strong>
+          thing you say or hear. Stored in this browser only, not in a config
+          file — each collaborator picks their own.
+        </p>
+      </div>
+    `;
+  }
+
+  /**
+   * Store the choice, then show what was stored rather than what was
+   * picked. They differ when the browser blocks localStorage, and a select
+   * left showing `en-AU` over a recogniser still listening for `en-GB`
+   * is exactly the silent mismatch this panel exists to end.
+   */
+  _onSpeechLanguageSelect(event) {
+    const asked = event.target.value;
+    const stored = setSpeechLanguageOverride(asked);
+    this._speechLang = stored;
+    if (stored !== asked) {
+      // Lit will not re-set `.value` when the state did not change.
+      event.target.value = stored;
+      this._emitToast(
+        'Could not save the speech language — this browser is blocking local storage.',
+        'warning',
+      );
+    }
   }
 
   _renderEditor() {

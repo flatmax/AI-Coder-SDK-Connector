@@ -20,8 +20,9 @@
 //     otherwise stack utterances and read them
 //     back-to-back, which is never what the user wants
 //     from a per-message "read this" button.
-//   - lang follows navigator.language so non-English
-//     locales get a sensible default voice, mirroring
+//   - lang follows the speech language (speech-language.js:
+//     the Settings choice, else navigator.language) so the
+//     default voice fits the user's language, mirroring
 //     speech-to-text.js.
 //   - onend / onerror callbacks let the host flip its
 //     button back to the idle state when playback
@@ -32,6 +33,8 @@
 //     toolbar hides the button entirely in that case,
 //     same as the mic button hides when recognition is
 //     unavailable.
+
+import { speechLanguage } from './speech-language.js';
 
 /**
  * Resolve the browser's speechSynthesis instance, or null
@@ -129,11 +132,12 @@ export function speakText(text, { onend, onerror, rate, pitch } = {}) {
   const utterance = new window.SpeechSynthesisUtterance(trimmed);
   if (typeof rate === 'number') utterance.rate = rate;
   if (typeof pitch === 'number') utterance.pitch = pitch;
-  // Match the recognition side: follow the browser locale
-  // so the default voice fits the user's language.
-  if (typeof navigator !== 'undefined' && navigator.language) {
-    utterance.lang = navigator.language;
-  }
+  // Match the recognition side: the Settings tab's speech
+  // language, else the browser's, so the default voice
+  // fits the user's language. Read per utterance, which
+  // is per sentence under the player.
+  const lang = speechLanguage();
+  if (lang) utterance.lang = lang;
   utterance.onend = () => {
     if (typeof onend === 'function') onend();
   };

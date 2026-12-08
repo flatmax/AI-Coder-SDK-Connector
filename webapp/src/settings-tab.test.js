@@ -2751,3 +2751,113 @@ describe('aic-settings-tab second opinion model', () => {
     expect(panel(el)).toBeUndefined();
   });
 });
+
+describe('aic-settings-tab speech language', () => {
+  const KEY = 'aic-dc-speech-language';
+
+  class FakeRecognition {}
+
+  beforeEach(() => {
+    localStorage.clear();
+    window.SpeechRecognition = FakeRecognition;
+    vi.spyOn(navigator, 'language', 'get').mockReturnValue('en-GB');
+  });
+
+  afterEach(() => {
+    delete window.SpeechRecognition;
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  function panel(el) {
+    return el.shadowRoot.querySelector('.speech-language-panel');
+  }
+
+  function select(el) {
+    return panel(el).querySelector('select');
+  }
+
+  function pick(el, value) {
+    const box = select(el);
+    box.value = value;
+    box.dispatchEvent(new Event('change'));
+  }
+
+  it('states the language the browser reports when nothing is chosen', async () => {
+    publishFakeRpc({});
+    const el = mountTab();
+    await settle(el);
+    expect(select(el).value).toBe('');
+    expect(panel(el).querySelector('.model-resolved').textContent).toContain('en-GB');
+    expect(panel(el).querySelector('.model-note').textContent).toContain(
+      'Following the browser',
+    );
+    const first = select(el).querySelector('option');
+    expect(first.textContent).toContain('Browser default');
+    expect(first.textContent).toContain('en-GB');
+  });
+
+  it('stores a choice and states it as in use, naming the browser value it replaces', async () => {
+    publishFakeRpc({});
+    const el = mountTab();
+    await settle(el);
+    pick(el, 'en-AU');
+    await settle(el);
+    expect(localStorage.getItem(KEY)).toBe('en-AU');
+    expect(select(el).value).toBe('en-AU');
+    expect(panel(el).querySelector('.model-resolved').textContent).toContain('en-AU');
+    const note = panel(el).querySelector('.model-note').textContent;
+    expect(note).toContain('Chosen here');
+    expect(note).toContain('en-GB');
+  });
+
+  it('shows a choice already stored when the tab opens', async () => {
+    localStorage.setItem(KEY, 'en-AU');
+    publishFakeRpc({});
+    const el = mountTab();
+    await settle(el);
+    expect(select(el).value).toBe('en-AU');
+  });
+
+  it('goes back to following the browser', async () => {
+    localStorage.setItem(KEY, 'en-AU');
+    publishFakeRpc({});
+    const el = mountTab();
+    await settle(el);
+    pick(el, '');
+    await settle(el);
+    expect(localStorage.getItem(KEY)).toBeNull();
+    expect(panel(el).querySelector('.model-resolved').textContent).toContain('en-GB');
+  });
+
+  it('shows what was stored, not what was picked, when storage is blocked', async () => {
+    publishFakeRpc({});
+    const el = mountTab();
+    await settle(el);
+    const toasts = toastSpy();
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('blocked');
+    });
+    pick(el, 'en-AU');
+    await settle(el);
+    expect(select(el).value).toBe('');
+    expect(toasts.some((t) => t.type === 'warning')).toBe(true);
+  });
+
+  it('stays enabled for a non-host participant — it is their own browser', async () => {
+    publishFakeRpc({
+      'Collab.get_collab_role': () => ({ is_localhost: false }),
+    });
+    const el = mountTab();
+    await settle(el);
+    expect(select(el).disabled).toBe(false);
+  });
+
+  it('is absent when the browser has no speech support', async () => {
+    delete window.SpeechRecognition;
+    publishFakeRpc({});
+    const el = mountTab();
+    await settle(el);
+    expect(panel(el)).toBeNull();
+  });
+});

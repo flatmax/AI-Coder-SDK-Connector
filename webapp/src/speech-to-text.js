@@ -20,7 +20,16 @@
 //   - Interim results disabled — we only fire events on
 //     final transcripts. Reduces flicker in the textarea.
 //   - LED reflects recognition state (inactive /
-//     listening / speaking).
+//     listening / speaking / standby).
+//   - With dictation on in several windows, focus claims
+//     the microphone. The browser runs one microphone
+//     session at a time and aborts the holder when another
+//     starts; a window aborted while unfocused goes to
+//     standby instead of taking the microphone back, and
+//     resumes on focus. No messages pass between windows —
+//     each app instance is its own origin (its own port),
+//     so BroadcastChannel and Web Locks could not carry
+//     them.
 //   - Errors stop the session and revert to inactive.
 //   - Unsupported browsers hide the button entirely.
 //   - Disconnect stops the session cleanly to release
@@ -34,6 +43,8 @@
 // auto-space separators. Error events surface via toast.
 
 import { LitElement, css, html } from 'lit';
+
+import { speechLanguage } from './speech-language.js';
 
 /**
  * Auto-restart delay after an utterance ends. Small
@@ -66,6 +77,8 @@ export class SpeechToText extends LitElement {
      *   - 'listening' — audio-start fired, waiting for
      *     speech, pulsing accent
      *   - 'speaking' — speech-start fired, solid accent
+     *   - 'standby' — toggle on, but another window took
+     *     the microphone; resumes when this one is focused
      */
     _state: { type: String, state: true },
   };
@@ -103,6 +116,10 @@ export class SpeechToText extends LitElement {
         0 0 0 1px rgba(248, 81, 73, 0.5),
         0 0 8px rgba(248, 81, 73, 0.4);
     }
+    .toggle.standby {
+      border: 1px dashed rgba(210, 153, 34, 0.6);
+      color: #d29922;
+    }
     .led {
       width: 8px;
       height: 8px;
@@ -117,6 +134,10 @@ export class SpeechToText extends LitElement {
     }
     .led.speaking {
       background: #7ee787;
+    }
+    .led.standby {
+      background: transparent;
+      box-shadow: inset 0 0 0 1px #d29922;
     }
     @keyframes pulse {
       0%, 100% { opacity: 1; }
@@ -144,6 +165,7 @@ export class SpeechToText extends LitElement {
     // so a pending restart doesn't fire after the user
     // toggles off.
     this._restartTimer = null;
+    this._onWindowFocus = this._onWindowFocus.bind(this);
   }
 
   // ---------------------------------------------------------------
@@ -159,12 +181,14 @@ export class SpeechToText extends LitElement {
     if (_getRecognitionCtor() === null) {
       this.hidden = true;
     }
+    window.addEventListener('focus', this._onWindowFocus);
   }
 
   disconnectedCallback() {
     // Ensure the mic is released even when the component
     // is removed mid-session (tab close, navigation,
     // test teardown).
+    window.removeEventListener('focus', this._onWindowFocus);
     this._stopRecognition();
     super.disconnectedCallback();
   }
@@ -183,7 +207,8 @@ export class SpeechToText extends LitElement {
   }
 
   /**
-   * Whether the dictation toggle is currently on.
+   * Whether the dictation toggle is currently on — which
+   * includes standby, where it is on but not listening.
    * Read-only from outside — use `toggle()` or the
    * button click to change state.
    */
@@ -227,6 +252,18 @@ export class SpeechToText extends LitElement {
     this._stopRecognition();
   }
 
+  /**
+   * Claim the microphone back when this window is focused.
+   * Starting is the whole claim: the browser aborts
+   * whichever window holds it, and that window, now
+   * unfocused, goes to standby.
+   */
+  _onWindowFocus() {
+    if (!this._active || this._state !== 'standby') return;
+    this._state = 'listening';
+    this._startRecognition();
+  }
+
   _startRecognition() {
     const Ctor = _getRecognitionCtor();
     if (!Ctor) return;
@@ -236,17 +273,22 @@ export class SpeechToText extends LitElement {
     // negligible (these objects are light wrappers over
     // the native API).
     const rec = new Ctor();
+    // Whether this cycle was aborted rather than ending on
+    // its own. We never abort a cycle ourselves with its
+    // handlers attached, so it means the microphone was
+    // taken.
+    let aborted = false;
     // continuous=false — see module docstring. The
     // auto-restart loop below gives us continuous feel
     // with predictable utterance boundaries.
     rec.continuous = false;
     rec.interimResults = false;
-    // Use the browser's configured locale. Users in
-    // non-English locales get the right recognition
-    // model automatically.
-    if (typeof navigator !== 'undefined' && navigator.language) {
-      rec.lang = navigator.language;
-    }
+    // The Settings tab's speech language, else the
+    // browser's. Read per cycle rather than once per
+    // toggle, so a change lands on the next utterance
+    // of a dictation already running.
+    const lang = speechLanguage();
+    if (lang) rec.lang = lang;
     rec.onaudiostart = () => {
       // Audio capture started but no speech detected yet.
       if (this._active) this._state = 'listening';
@@ -287,8 +329,10 @@ export class SpeechToText extends LitElement {
       // just a cycle boundary. Let the auto-restart handle
       // it without notifying the user.
       const code = event && event.error ? event.error : '';
+      // `aborted` means another window started a session;
+      // onend decides between restart and standby.
       if (code === 'no-speech' || code === 'aborted') {
-        // Auto-restart will run via onend.
+        aborted = code === 'aborted';
         return;
       }
       // Real error — stop and notify.
@@ -313,7 +357,20 @@ export class SpeechToText extends LitElement {
       }
       this._restartTimer = setTimeout(() => {
         this._restartTimer = null;
-        if (this._active) this._startRecognition();
+        if (!this._active) return;
+        // Aborted and unfocused: the user is dictating into
+        // another window, so leave it the microphone. Two
+        // windows that both restarted here would abort each
+        // other every cycle and hear nothing. Focus is read
+        // now rather than in onerror so that a window switch
+        // has settled. An unfocused cycle that ended on its
+        // own does restart — dictating while reading another
+        // application is allowed.
+        if (aborted && !document.hasFocus()) {
+          this._state = 'standby';
+          return;
+        }
+        this._startRecognition();
       }, _RESTART_DELAY_MS);
     };
     this._recognition = rec;
@@ -366,23 +423,32 @@ export class SpeechToText extends LitElement {
   // ---------------------------------------------------------------
 
   render() {
-    const title = this._active
-      ? 'Stop dictation'
-      : 'Start voice dictation';
+    const standby = this._state === 'standby';
+    // Standby names the message box because a click on this
+    // button would focus the window and then turn dictation
+    // off.
+    const title = standby
+      ? 'Dictation paused: another window has the microphone. '
+        + 'Click in the message box to resume, or here to turn it off.'
+      : this._active
+        ? 'Stop dictation'
+        : 'Start voice dictation';
     return html`
       <button
-        class="toggle ${this._active ? 'active' : ''}"
+        class="toggle ${standby
+          ? 'standby'
+          : this._active
+            ? 'active'
+            : ''}"
         @click=${this.toggle}
         aria-pressed=${this._active}
         aria-label=${title}
         title=${title}
       >
         <span
-          class="led ${this._state === 'listening'
-            ? 'listening'
-            : this._state === 'speaking'
-              ? 'speaking'
-              : ''}"
+          class="led ${this._state === 'inactive'
+            ? ''
+            : this._state}"
           aria-hidden="true"
         ></span>
         🎤

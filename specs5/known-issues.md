@@ -298,3 +298,20 @@ recovered this instance by 17:18; the per-turn check is the one that does not de
 `test_the_token_watchdog_never_sleeps_past_its_ceiling`), both shown to fail first. **Not done:** a turn that
 fails with a 401 still does not trigger a retry; with the per-turn check that would only matter for a
 token revoked mid-turn, which has not been seen. Left in the inbox until a live suspend/resume confirms it.
+
+---
+
+**The speech language is stored per port, not per browser.** Found 2026-12-08 while working out what two
+instances of the app share. **Open.** The choice lives in `localStorage`
+([`speech-language.js`](../webapp/src/speech-language.js)), which is scoped to an origin, and the origin
+includes the port. `main.py` probes the webapp port upward from 18999, so a second instance is a different
+origin: `en-AU` chosen in the first is not set in the second, which falls back to `navigator.language`.
+The port goes by start order, not by repository, so the same project can also find a different choice
+from one day to the next. Read, not run.
+
+The wrong belief is in three places: [`5-webapp/speech.md`](5-webapp/speech.md) § *Speech Language* and
+[`5-webapp/settings.md`](5-webapp/settings.md) § *Speech Language* both say per browser, and the Settings
+panel's note says "Stored in this browser only". The reason for keeping it out of `app.json` still holds —
+a collaborator's accent is not the host's. A cookie is the smallest candidate, since cookies on
+`localhost` are not separated by port; nothing has been tried. Every other `localStorage` key in the
+webapp has the same scope, and none of them has been checked for whether that matters.

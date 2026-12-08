@@ -24,7 +24,7 @@ A dedicated component rendered inside the chat input area. Hosted by the chat pa
 1. Start a speech recognition session
 2. On utterance end — auto-restart after a short delay so dictation feels continuous
 3. Each utterance dispatches a transcript custom event with the recognized text
-4. Continues until the user clicks the button again
+4. Continues until the user clicks the button again, or pauses in standby while another window has the microphone (§ Several Windows)
 
 ### Off
 
@@ -34,7 +34,7 @@ A dedicated component rendered inside the chat input area. Hosted by the chat pa
 
 - Continuous flag set to false (the auto-restart loop provides the continuous feel)
 - Interim results disabled — only final transcripts are emitted
-- Language follows the browser's configured language
+- Language is the speech language (§ Speech Language below), read afresh for every recognition cycle — so a change made while dictation runs lands on the next utterance
 
 Why not use the API's native continuous mode — it produces inconsistent silence handling across browsers; the explicit auto-restart loop gives more predictable behavior and lets the component detect speech boundaries reliably.
 
@@ -47,8 +47,31 @@ A small indicator on the toggle button reflects recognition state:
 | Inactive | (none) | Default muted |
 | Listening | Listening | Pulsing accent color (waiting for speech) |
 | Speaking | Speaking | Solid accent color (speech detected) |
+| Standby | Standby | Hollow amber ring, and the button's red glow gives way to a dashed amber border (on, but not listening) |
 
-The state transitions are driven by the recognition API's audio-start, speech-start, and speech-end events.
+The listening and speaking transitions are driven by the recognition API's audio-start, speech-start, and speech-end events; standby is § Several Windows.
+
+## Several Windows
+
+**Built 2026-12-08.** Dictation can be on in several windows at once — usually several app instances. **Focus claims the microphone; losing focus does not release it.**
+
+- **Focusing a window in standby** starts recognition there. Starting is the whole claim: the browser runs one microphone session at a time and aborts the holder when another starts
+- **A window aborted while unfocused goes to standby** — the toggle stays on, nothing restarts, and focus resumes it
+- **A window aborted while focused restarts**, so a window the user is in always gets the microphone back
+- **An unfocused window nobody aborted keeps listening.** Dictating while reading a terminal or a PDF is the reason the rule is not simply "listen only while focused"
+- **Focus is read when the restart is due**, not when the abort arrives, so a window switch has settled first
+
+Clicking the mic button in standby turns dictation off, like any click on a button that is on. The tooltip therefore points at the message box as the way to resume.
+
+**Why not coordinate the instances directly.** Each instance serves its webapp on its own port, so each is its own origin, and `BroadcastChannel`, Web Locks and `localStorage` events do not cross between them. The browser's one-session rule already does, and it needs no messages.
+
+**What it replaced, measured 2026-12-08** in Chrome 158 with two windows on different ports and a synthetic audio device. The loser of the microphone receives `aborted` and then `end`. The component treated `aborted` as an ordinary cycle boundary and restarted after the usual delay, which aborted the other window, which did the same: 67 aborts in each window over about 20 seconds, and no session long enough to hear an utterance. With this rule, each focus change costs one abort.
+
+What it does not do:
+
+- Moving to a window whose dictation is off does not stop the one left behind; it still has the microphone, and its button says so
+- An utterance still being spoken when another window claims the microphone is lost — the browser aborts the session rather than finishing it
+- Two different browsers, or two Chrome profiles started with separate data directories, do not share the one-session rule, so both can transcribe the same speech
 
 ## Event Flow
 
@@ -202,7 +225,7 @@ Previous is disabled at the first sentence; next is disabled at the last.
 ## Browser Compatibility
 
 - Requires both the synthesis queue and the utterance constructor; when either is absent, the speaker button is hidden and read requests are no-ops (a one-time warning toast may inform the user)
-- Synthesis language follows the browser locale so the default voice fits the user's language
+- Synthesis language is the speech language (§ Speech Language), read per utterance — which under the player is per sentence — so the default voice fits the user's language
 - No fallback when unsupported — messages remain fully readable on screen
 
 ## Lifecycle and Cleanup
@@ -212,18 +235,51 @@ Previous is disabled at the first sentence; next is disabled at the last.
 
 ---
 
+# Speech Language
+
+**Built 2026-12-08.** One language for both features, owned by `webapp/src/speech-language.js` and
+chosen in the Settings tab ([`settings.md` § Speech Language](settings.md#speech-language)).
+
+- **The stored choice, else `navigator.language`.** The choice is a BCP-47 tag in `localStorage`
+  (`aic-dc-speech-language`); absent means "follow the browser", which is what both features did before
+  the choice existed
+- **The region is the accent.** For recognition `en-AU`, `en-GB` and `en-US` are different
+  recognisers, not one English with a spelling preference — the region tag is the only accent control
+  the Web Speech API has. They also spell differently in what they return
+- **Per browser, not per install.** It is about the voice at the microphone. A collaborator on another
+  machine has their own accent and their own browser, so the choice is never written to `app.json`.
+  **In practice it is per port**, which is narrower than intended and still open:
+  [`known-issues.md`](../known-issues.md), the speech language entry
+- **Read at the point of use, never cached.** Each recognition cycle and each spoken sentence asks for
+  it, so a change needs no notification to reach a dictation or a read already running
+- **A malformed stored tag is ignored**, falling back to the browser's. localStorage is editable from
+  the console, and a bad tag handed to the recogniser fails as `language-not-supported` mid-dictation
+  rather than where it was set
+
+Why it exists: `navigator.language` is the browser's answer, and the browser-side routes to changing it
+are platform-dependent — Chrome can take it from its interface language, which follows the system
+locale. A user who wanted Australian English dictation found Chrome reporting `en-GB`, with nothing on
+screen saying so and nothing in the app able to change it. Whether reordering Chrome's preferred
+languages would also have moved it was not measured; the choice here makes that question moot rather
+than answering it.
+
+---
+
 ## Invariants
 
 ### Dictation
 
 - Recognition session is always stopped cleanly on component disconnect — no zombie microphone access
-- LED state always reflects the actual recognition lifecycle (inactive / listening / speaking)
+- LED state always reflects the actual recognition lifecycle (inactive / listening / speaking / standby)
+- A window in standby never looks like one that is listening
+- An unfocused window never takes the microphone back from the window that took it
 - Transcripts are always inserted at the cursor position, never appended unconditionally
 - Space separators are added only when the adjacent text is non-whitespace — no duplicate spaces
 - Existing textarea content is never overwritten by a transcript insertion
 - The toggle button is hidden in browsers that do not support speech recognition
 - Recognition errors always revert the LED to inactive state
-- Auto-restart loop only continues while the user has the toggle on — stops immediately when toggled off
+- Auto-restart loop only continues while the user has the toggle on — stops immediately when toggled off, and pauses in standby
+- Every recognition cycle uses the speech language as it is when the cycle starts — never a value captured when the toggle was pressed
 
 ### Read Aloud
 
