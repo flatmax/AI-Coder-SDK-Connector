@@ -505,20 +505,6 @@ describe('SpeechToText auto-restart', () => {
     expect(el.active).toBe(true);
   });
 
-  it('aborted error does not stop the loop', async () => {
-    // `aborted` fires when the restart itself races with
-    // a stop call — harmless.
-    const el = mountSpeech();
-    await el.updateComplete;
-    el.toggle();
-    await el.updateComplete;
-    const first = latestInstance();
-    first.onerror({ error: 'aborted' });
-    first.onend();
-    await vi.advanceTimersByTimeAsync(_RESTART_DELAY_MS + 10);
-    expect(FakeRecognition.instances).toHaveLength(2);
-  });
-
   it('stopping cancels a pending restart', async () => {
     const el = mountSpeech();
     await el.updateComplete;
@@ -534,6 +520,142 @@ describe('SpeechToText auto-restart', () => {
     // Only the first instance exists — restart never
     // fired.
     expect(FakeRecognition.instances).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Several windows — focus claims the microphone
+// ---------------------------------------------------------------------------
+
+describe('SpeechToText with another window dictating', () => {
+  let focused;
+
+  beforeEach(() => {
+    installFakeRecognition();
+    vi.useFakeTimers();
+    focused = true;
+    vi.spyOn(document, 'hasFocus').mockImplementation(() => focused);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  /** What Chrome sends the holder when another window starts. */
+  function takeMicrophone() {
+    const rec = latestInstance();
+    rec.onerror({ error: 'aborted' });
+    rec.onend();
+  }
+
+  async function pastRestart(el) {
+    await vi.advanceTimersByTimeAsync(_RESTART_DELAY_MS + 10);
+    await el.updateComplete;
+  }
+
+  async function mountInStandby() {
+    const el = mountSpeech();
+    await el.updateComplete;
+    el.toggle();
+    focused = false;
+    takeMicrophone();
+    await pastRestart(el);
+    return el;
+  }
+
+  it('goes to standby when aborted while unfocused', async () => {
+    const el = await mountInStandby();
+    expect(el._state).toBe('standby');
+    expect(el.active).toBe(true);
+    // And stays there: no later restart takes it back.
+    await vi.advanceTimersByTimeAsync(_RESTART_DELAY_MS * 20);
+    expect(FakeRecognition.instances).toHaveLength(1);
+  });
+
+  it('restarts when aborted while focused', async () => {
+    const el = mountSpeech();
+    await el.updateComplete;
+    el.toggle();
+    takeMicrophone();
+    await pastRestart(el);
+    expect(FakeRecognition.instances).toHaveLength(2);
+    expect(el._state).toBe('listening');
+  });
+
+  it('keeps listening unfocused when nothing took the microphone', async () => {
+    // Dictating while reading a terminal or a PDF.
+    const el = mountSpeech();
+    await el.updateComplete;
+    el.toggle();
+    focused = false;
+    latestInstance().onerror({ error: 'no-speech' });
+    latestInstance().onend();
+    await pastRestart(el);
+    latestInstance().onend();
+    await pastRestart(el);
+    expect(FakeRecognition.instances).toHaveLength(3);
+    expect(el._state).toBe('listening');
+  });
+
+  it('reads focus when the restart is due, not when aborted', async () => {
+    // The abort can arrive before this window's own blur.
+    const el = mountSpeech();
+    await el.updateComplete;
+    el.toggle();
+    takeMicrophone();
+    focused = false;
+    await pastRestart(el);
+    expect(el._state).toBe('standby');
+    expect(FakeRecognition.instances).toHaveLength(1);
+  });
+
+  it('claims the microphone back on focus, once', async () => {
+    const el = await mountInStandby();
+    focused = true;
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('focus'));
+    expect(el._state).toBe('listening');
+    expect(FakeRecognition.instances).toHaveLength(2);
+    expect(latestInstance().started).toBe(true);
+  });
+
+  it('focus starts nothing when dictation is off or already listening', async () => {
+    const el = mountSpeech();
+    await el.updateComplete;
+    window.dispatchEvent(new Event('focus'));
+    expect(FakeRecognition.instances).toHaveLength(0);
+    el.toggle();
+    window.dispatchEvent(new Event('focus'));
+    expect(FakeRecognition.instances).toHaveLength(1);
+  });
+
+  it('turning it off in standby stays off on focus', async () => {
+    const el = await mountInStandby();
+    el.toggle();
+    expect(el.active).toBe(false);
+    expect(el._state).toBe('inactive');
+    window.dispatchEvent(new Event('focus'));
+    expect(FakeRecognition.instances).toHaveLength(1);
+  });
+
+  it('removal in standby stops listening for focus', async () => {
+    const el = await mountInStandby();
+    el.remove();
+    window.dispatchEvent(new Event('focus'));
+    expect(FakeRecognition.instances).toHaveLength(1);
+  });
+
+  it('standby does not look like listening', async () => {
+    const el = await mountInStandby();
+    const button = el.shadowRoot.querySelector('.toggle');
+    const led = el.shadowRoot.querySelector('.led');
+    expect(button.classList.contains('standby')).toBe(true);
+    expect(button.classList.contains('active')).toBe(false);
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(button.title).toContain('another window has the microphone');
+    expect(led.classList.contains('standby')).toBe(true);
+    expect(led.classList.contains('listening')).toBe(false);
   });
 });
 
