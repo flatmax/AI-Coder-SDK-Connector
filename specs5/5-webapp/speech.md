@@ -24,7 +24,7 @@ A dedicated component rendered inside the chat input area. Hosted by the chat pa
 1. Start a speech recognition session
 2. On utterance end — auto-restart after a short delay so dictation feels continuous
 3. Each utterance dispatches a transcript custom event with the recognized text
-4. Continues until the user clicks the button again, or pauses in standby while another window has the microphone (§ Several Windows)
+4. Continues until the user clicks the button again; pauses in standby while the window does not have focus (§ Focus)
 
 ### Off
 
@@ -49,29 +49,50 @@ A small indicator on the toggle button reflects recognition state:
 | Speaking | Speaking | Solid accent color (speech detected) |
 | Standby | Standby | Hollow amber ring, and the button's red glow gives way to a dashed amber border (on, but not listening) |
 
-The listening and speaking transitions are driven by the recognition API's audio-start, speech-start, and speech-end events; standby is § Several Windows.
+The listening and speaking transitions are driven by the recognition API's audio-start, speech-start, and speech-end events; standby is § Focus.
 
-## Several Windows
+## Focus
 
-**Built 2026-12-08.** Dictation can be on in several windows at once — usually several app instances. **Focus claims the microphone; losing focus does not release it.**
+**Built 2026-12-10.** **Dictation captures only while the window has focus.** Speech meant for another
+application, a call, or someone in the room never lands in the message box.
 
-- **Focusing a window in standby** starts recognition there. Starting is the whole claim: the browser runs one microphone session at a time and aborts the holder when another starts
-- **A window aborted while unfocused goes to standby** — the toggle stays on, nothing restarts, and focus resumes it
-- **A window aborted while focused restarts**, so a window the user is in always gets the microphone back
-- **An unfocused window nobody aborted keeps listening.** Dictating while reading a terminal or a PDF is the reason the rule is not simply "listen only while focused"
-- **Focus is read when the restart is due**, not when the abort arrives, so a window switch has settled first
+- **Losing focus stops capture at once** and puts the toggle in standby: still on, not listening, and it
+  looks it (§ LED States). Any pending restart is cancelled
+- **Words already spoken still arrive.** Capture ends with `stop()`, not `abort()`: the browser stops
+  listening but still returns a result for the audio it has, so a sentence finished just before switching
+  windows is not lost. Nothing else from that cycle reaches the component — no LED change, no restart
+- **Regaining focus resumes** with a fresh cycle
+- **Focus is checked at every start**, not only on the window events: turning dictation on without focus
+  (possible only through a programmatic `toggle()`, since a click focuses the window first) waits in
+  standby, and a cycle that ends without focus does not restart. That second check catches a blur that
+  arrives after the cycle already ended — when another window's start aborted it, for instance
+- **Focus moving into the HTML preview counts as leaving.** The preview is an iframe, a separate document;
+  once focus is inside it, the app gets no event when focus then leaves the browser window, so staying on
+  would mean listening on with nothing to say when to stop. Clicking back into the app resumes
 
-Clicking the mic button in standby turns dictation off, like any click on a button that is on. The tooltip therefore points at the message box as the way to resume.
+Clicking the mic button in standby turns dictation off: the click first focuses the window, which
+resumes, and then toggles. The tooltip says so.
 
-**Why not coordinate the instances directly.** Each instance serves its webapp on its own port, so each is its own origin, and `BroadcastChannel`, Web Locks and `localStorage` events do not cross between them. The browser's one-session rule already does, and it needs no messages.
+**Several app instances.** Only one window has focus, so with dictation on in several instances only the
+focused one listens, and switching windows hands the microphone over. No messages pass between them —
+each instance serves on its own port, so each is its own origin, and `BroadcastChannel`, Web Locks and
+`localStorage` events would not cross. The same holds across different browsers, which share no
+microphone session at all.
 
-**What it replaced, measured 2026-12-08** in Chrome 158 with two windows on different ports and a synthetic audio device. The loser of the microphone receives `aborted` and then `end`. The component treated `aborted` as an ordinary cycle boundary and restarted after the usual delay, which aborted the other window, which did the same: 67 aborts in each window over about 20 seconds, and no session long enough to hear an utterance. With this rule, each focus change costs one abort.
+**What it replaced.** The 2026-12-08 rule was "focus claims the microphone; losing focus does not release
+it", so that dictation kept running while the user read a terminal or a PDF. It was replaced 2026-12-10 at
+the user's request: an unfocused window must not capture. The rule before that — treating `aborted` as
+an ordinary cycle boundary — had two windows abort each other every cycle (67 aborts each in about 20
+seconds, measured in Chrome 158 with two windows on different ports); a window without focus never
+restarts, so that cannot recur.
 
 What it does not do:
 
-- Moving to a window whose dictation is off does not stop the one left behind; it still has the microphone, and its button says so
-- An utterance still being spoken when another window claims the microphone is lost — the browser aborts the session rather than finishing it
-- Two different browsers, or two Chrome profiles started with separate data directories, do not share the one-session rule, so both can transcribe the same speech
+- Dictating while reading another application no longer works — come back to the window to be heard
+- A word still being spoken at the moment of the switch may be cut off; `stop()` keeps what was captured,
+  not what comes after
+- Not measured in a real browser: whether Chrome's microphone permission prompt blurs the page. If it
+  does, the first activation lands in standby and resumes on the first click back into the app
 
 ## Event Flow
 
@@ -272,7 +293,7 @@ than answering it.
 - Recognition session is always stopped cleanly on component disconnect — no zombie microphone access
 - LED state always reflects the actual recognition lifecycle (inactive / listening / speaking / standby)
 - A window in standby never looks like one that is listening
-- An unfocused window never takes the microphone back from the window that took it
+- A window without focus never captures audio — dictation pauses in standby on blur and resumes on focus
 - Transcripts are always inserted at the cursor position, never appended unconditionally
 - Space separators are added only when the adjacent text is non-whitespace — no duplicate spaces
 - Existing textarea content is never overwritten by a transcript insertion
