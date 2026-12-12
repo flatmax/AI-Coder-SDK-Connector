@@ -74,6 +74,7 @@ def _fake_agy(
     hold_until: str = "",
     advertises: tuple[str, ...] | None = ADVERTISED,
     drip: tuple[int, float] = (0, 0.0),
+    delegated: tuple[str, ...] = (),
 ) -> str:
     """A fake ``agy``: init, prose, optionally an image tool call, result.
 
@@ -119,6 +120,15 @@ def _fake_agy(
     that many text frames, ``interval`` seconds apart, before the result. A
     test sets it to run longer than the silence bound without ever being
     silent for that long, which is the case the watchdog exists for.
+
+    **``delegated`` is the 1.5.29 image path** (AG-R-37): one
+    ``image-generator`` subagent per entry, in order, each announced on
+    the parent's stream by its ``subagent`` step and nothing else. Its
+    ``generate_image`` call and result go only to the child's
+    ``transcript_full.jsonl``, in the record shapes the 2026-12-11 probe
+    captured. An empty entry succeeds and writes the picture into the
+    *parent's* directory, under the underscored name ``agy`` gave
+    ``red-circle``. A non-empty entry fails with that text as its error.
     """
     tool = ""
     if hold_until:
@@ -132,6 +142,54 @@ def _fake_agy(
                 import time
                 while not os.path.exists({hold_until!r}):
                     time.sleep(0.01)
+            '''
+        )
+    elif delegated:
+        tool = textwrap.dedent(
+            f'''
+            brain = os.path.join(
+                os.environ["HOME"], ".gemini", "antigravity-cli", "brain")
+            for n, failure in enumerate({delegated!r}):
+                child = "%08d-1111-2222-3333-444455556666" % n
+                emit({{"event": "step_update", "step_update": {{
+                    "conversation_id": conv, "step_index": 2 + 6 * n,
+                    "state": "DONE", "step_type": "subagent",
+                    "tool_name": "invoke_subagent",
+                    "subagent_info": {{"subagents": [{{
+                        "type_name": "image-generator",
+                        "role": "Image Generator",
+                        "conversation_id": child}}]}}}}}})
+                records = [
+                    {{"step_index": 0, "type": "SYSTEM_MESSAGE",
+                      "status": "DONE", "content": "Generate a red circle."}},
+                    {{"step_index": 1, "type": "PLANNER_RESPONSE",
+                      "status": "DONE", "tool_calls": [{{
+                          "name": "generate_image",
+                          "args": {{"AspectRatio": "1:1",
+                                   "ImageName": "red-circle",
+                                   "Prompt": "a red circle"}}}}]}},
+                ]
+                if failure:
+                    records.append({{
+                        "step_index": 2, "type": "GENERIC", "status": "ERROR",
+                        "error": failure,
+                        "content": "Encountered error in step execution: "
+                        + failure}})
+                else:
+                    image = os.path.join(
+                        brain, conv, "red_circle_1796985479955.jpg")
+                    os.makedirs(os.path.dirname(image), exist_ok=True)
+                    open(image, "wb").write(b"JPEG-ish bytes")
+                    records.append({{
+                        "step_index": 2, "type": "GENERIC", "status": "DONE",
+                        "content": "Generated image is saved at "
+                        + image + "."}})
+                logs = os.path.join(
+                    brain, child, ".system_generated", "logs")
+                os.makedirs(logs, exist_ok=True)
+                with open(os.path.join(logs, "transcript_full.jsonl"), "w") as f:
+                    for record in records:
+                        f.write(json.dumps(record) + "\\n")
             '''
         )
     elif denied:
@@ -320,6 +378,7 @@ def gated(tmp_path, monkeypatch):
         advertises: tuple[str, ...] | None = ADVERTISED,
         timeout_seconds: float | None = None,
         drip: tuple[int, float] = (0, 0.0),
+        delegated: tuple[str, ...] = (),
     ):
         fake = tmp_path / "fake_agy.py"
         fake.write_text(
@@ -333,6 +392,7 @@ def gated(tmp_path, monkeypatch):
                 hold_until=hold_until,
                 advertises=advertises,
                 drip=drip,
+                delegated=delegated,
             ),
             "utf-8",
         )
@@ -474,10 +534,9 @@ class TestTheStaticPolicy:
     def _server(self, tmp_path, policy):
         return AgyGateServer(tmp_path / "c.sock", policy=policy, config_dir=tmp_path)
 
-    def _decide(self, server, tool):
-        return asyncio.run(
-            server.decide({"conversationId": CONV, "toolCall": {"name": tool}})
-        )
+    def _decide(self, server, tool, args=None):
+        call = {"name": tool} if args is None else {"name": tool, "args": args}
+        return asyncio.run(server.decide({"conversationId": CONV, "toolCall": call}))
 
     def test_a_second_opinion_is_allowed_no_tools_at_all(self, tmp_path):
         server = self._server(tmp_path, SECOND_OPINION_POLICY)
@@ -495,11 +554,51 @@ class TestTheStaticPolicy:
         server = self._server(tmp_path, SECOND_OPINION_POLICY)
         assert self._decide(server, "view_file")["decision"] == "deny"
 
-    def test_an_image_consultation_allows_exactly_one_tool(self, tmp_path):
+    def test_an_image_consultation_allows_generation_and_nothing_else(
+        self, tmp_path
+    ):
         server = self._server(tmp_path, IMAGE_POLICY)
         assert self._decide(server, "generate_image")["decision"] == "allow"
-        for tool in ("run_command", "write_to_file", "view_file"):
+        for tool in (
+            "run_command", "write_to_file", "view_file", "send_message",
+            "define_subagent", "schedule",
+        ):
             assert self._decide(server, tool)["decision"] == "deny", tool
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            # 1.5.29, measured 2026-12-11.
+            {"Prompt": "a red circle", "Role": "Image Generator",
+             "TypeName": "image-generator"},
+            # The October list shape.
+            {"Subagents": [{"Model": "inherit", "Prompt": "a red circle",
+                            "TypeName": "image-generator"}]},
+        ],
+    )
+    def test_it_may_delegate_to_the_image_generator(self, tmp_path, args):
+        """AG-R-37: 1.5.29 generates images only through this subagent."""
+        server = self._server(tmp_path, IMAGE_POLICY)
+        assert self._decide(server, "invoke_subagent", args)["decision"] == "allow"
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            None,
+            {},
+            {"Prompt": "read the repo", "TypeName": "general"},
+            {"Subagents": []},
+            {"Subagents": [{"TypeName": "image-generator"},
+                           {"TypeName": "general"}]},
+            {"Subagents": ["image-generator"]},
+            {"Subagents": {"TypeName": "image-generator"}},
+            {"TypeName": "general",
+             "Subagents": [{"TypeName": "image-generator"}]},
+        ],
+    )
+    def test_it_may_not_start_any_other_subagent(self, tmp_path, args):
+        server = self._server(tmp_path, IMAGE_POLICY)
+        assert self._decide(server, "invoke_subagent", args)["decision"] == "deny"
 
     def test_finish_is_allowed_because_denying_it_reads_as_a_hang(self, tmp_path):
         for policy in (SECOND_OPINION_POLICY, IMAGE_POLICY):
@@ -1154,6 +1253,18 @@ class TestARenamedControlToolIsNamedRatherThanTimedOut:
             IMAGE_POLICY, {"finish", "generate_image", "view_file"}
         ) == ()
 
+    def test_a_binary_that_cannot_delegate_is_not_missing_anything(self):
+        """``invoke_subagent`` is how 1.5.29 makes images, not a need.
+
+        An older binary calls ``generate_image`` itself, so naming the
+        delegation as missing there would attach the renamed-tool note to
+        an image consultation that works.
+        """
+        assert "invoke_subagent" in IMAGE_POLICY.allowed
+        assert consultant_mod._missing_from_binary(
+            IMAGE_POLICY, {"finish", "generate_image"}
+        ) == ()
+
     def test_no_inventory_means_no_finding(self):
         assert consultant_mod._missing_from_binary(SECOND_OPINION_POLICY, ()) == ()
 
@@ -1409,6 +1520,180 @@ class TestAnImage:
 
         real = {"ImageName": "hero", "Prompt": "a hero image"}
         assert files_written_by("generate_image", real) == []
+
+    def test_a_delegated_image_is_collected(self, gated):
+        """AG-R-37: 1.5.29 generates through a subagent the stream never shows.
+
+        The ``generate_image`` call is only in the child's transcript, and
+        the picture lands in the parent's directory. Before the fix this
+        was reported as *"generated no image file"*.
+        """
+        build, repo, _cfg = gated
+        consultant = build(delegated=("",))
+        result = asyncio.run(
+            consultant.generate_image("a red circle", output_name="art/red-circle.png")
+        )
+        assert result.path == "art/red-circle.jpg"
+        assert (repo / "art" / "red-circle.jpg").read_bytes() == b"JPEG-ish bytes"
+
+    def test_a_delegated_failure_is_reported_with_its_reason(self, gated):
+        """The 503 both 2026-12-11 probes hit, as the subagent recorded it."""
+        build, repo, _cfg = gated
+        consultant = build(delegated=(
+            "image failed to generate: transport error (Unavailable, HTTP 503): "
+            "No capacity available for model gemini-nano-banana-3 on the server",
+        ))
+        with pytest.raises(ConsultationError) as caught:
+            asyncio.run(consultant.generate_image("a red circle"))
+        message = str(caught.value)
+        assert "generate_image call failed" in message
+        assert "No capacity available" in message
+        assert "generated no image file" not in message
+        assert not any(repo.rglob("*.jpg"))
+
+    def test_a_retry_that_succeeds_is_collected(self, gated):
+        """The parent retried with a second subagent after a 503."""
+        build, repo, _cfg = gated
+        consultant = build(delegated=("HTTP 503", ""))
+        result = asyncio.run(
+            consultant.generate_image("a red circle", output_name="red-circle.png")
+        )
+        assert result.path == "red-circle.jpg"
+
+    def test_a_success_is_not_lost_to_a_later_failure(self, tmp_path):
+        """The last call that succeeded wins over a later one that failed."""
+        from aic_dc.agy.consultant import _delegated_image_call
+
+        def child(name, result):
+            logs = tmp_path / name / ".system_generated" / "logs"
+            logs.mkdir(parents=True)
+            call = {"step_index": 1, "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"name": "generate_image",
+                                    "args": {"ImageName": name}}]}
+            records = [call, {"step_index": 2, "type": "GENERIC", **result}]
+            (logs / "transcript_full.jsonl").write_text(
+                "".join(json.dumps(record) + "\n" for record in records)
+            )
+
+        child("first", {"status": "DONE", "content": "saved"})
+        child("second", {"status": "ERROR", "error": "HTTP 503"})
+        frames = [
+            {"event": "step_update", "step_update": {
+                "step_index": index, "state": "DONE", "step_type": "subagent",
+                "subagent_info": {"subagents": [{"conversation_id": name}]}}}
+            for index, name in ((2, "first"), (5, "second"))
+        ]
+        call = _delegated_image_call(frames, tmp_path)
+        assert call["state"] == "DONE"
+        assert call["tool_info"]["parameters"] == {"ImageName": "first"}
+
+    def test_the_result_is_matched_by_index_not_by_position(self, tmp_path):
+        """A call's result is at its index plus one plus its place in the list."""
+        from aic_dc.agy.consultant import _transcript_image_calls
+
+        records = [
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [
+                {"name": "view_file", "args": {}},
+                {"name": "generate_image", "args": {"ImageName": "hero"}}]},
+            {"step_index": 2, "type": "GENERIC", "status": "ERROR",
+             "error": "denied"},
+            {"step_index": 3, "type": "GENERIC", "status": "DONE",
+             "content": "Generated image is saved at /x/hero_1.jpg."},
+        ]
+        (call,) = _transcript_image_calls(records, "child")
+        assert call["state"] == "DONE"
+        assert "hero_1.jpg" in call["tool_info"]["output"]
+
+    def test_a_call_whose_result_is_not_yet_written_is_still_looked_for(self):
+        from aic_dc.agy.consultant import _image_failure, _transcript_image_calls
+
+        records = [{"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": [
+            {"name": "generate_image", "args": {"ImageName": "hero"}}]}]
+        (call,) = _transcript_image_calls(records, "child")
+        assert _image_failure(call) == ""
+
+    def test_the_collected_image_is_drawn_in_the_subagents_tab(self, gated):
+        """AG-R-39: the picture reached the repository and no tab showed it.
+
+        The ``generate_image`` call is in the child's transcript, not on
+        the stream, and the destination is only known after collection. So
+        the consultant hands the call back to the tab's translator once the
+        file is in place, and the card lands under the subagent's row with
+        the repository file on it, which is what the browser draws.
+        """
+        build, repo, _cfg = gated
+        consultant = build(delegated=("",))
+
+        class Tab(Recorder):
+            pushed: list
+
+            def push(self, events):
+                self.pushed = list(events)
+
+        tab = Tab(consultant.make_translator("r1", "consultation-1"))
+        result = asyncio.run(
+            consultant.generate_image(
+                "a red circle", output_name="art/red-circle.png", observer=tab
+            )
+        )
+        (row,) = [e.payload for e in tab.events if e.name == "subagentEvent"]
+        use, done = (e.payload for e in tab.pushed)
+        assert use["name"] == "generate_image"
+        assert use["agent_id"] == done["agent_id"] == row["tool_use_id"]
+        assert done["files_modified"] == [str(repo / result.path)]
+
+    def test_an_observer_with_no_tab_still_gets_its_image(self, gated):
+        """Drawing the card is rendering only; a failure there is logged."""
+        build, repo, _cfg = gated
+        consultant = build(delegated=("",))
+
+        class Broken(Recorder):
+            def push(self, events):
+                raise RuntimeError("no tab")
+
+        result = asyncio.run(
+            consultant.generate_image(
+                "a red circle",
+                output_name="red-circle.png",
+                observer=Broken(consultant.make_translator("r1", "c-1")),
+            )
+        )
+        assert (repo / result.path).is_file()
+
+    def test_a_link_into_the_deleted_root_is_replaced_with_the_real_path(
+        self, tmp_path
+    ):
+        """Measured 2026-12-12: the summary linked a file that was gone.
+
+        ``agy`` closes with a ``file://`` link to where it saved the
+        picture, inside the consultation's root, which is deleted when the
+        call returns. The asking model got a dead path beside the real one.
+        """
+        from aic_dc.agy.consultant import _without_scratch_paths
+
+        root = tmp_path / "consultations" / "c-61wa_du8"
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        scratch = root / "brain" / "conv" / "red_circle_1796985479955.jpg"
+        summary = (
+            f"Done: [red_circle_1796985479955.jpg](file://{scratch}). "
+            f"Also at {scratch}."
+        )
+        out = _without_scratch_paths(
+            summary, root, str(repo / "image-test" / "red-circle.jpg"), repo
+        )
+        assert str(root) not in out
+        assert out == (
+            "Done: [red_circle_1796985479955.jpg](image-test/red-circle.jpg). "
+            "Also at image-test/red-circle.jpg."
+        )
+
+    def test_a_summary_with_no_such_link_is_left_alone(self, tmp_path):
+        from aic_dc.agy.consultant import _without_scratch_paths
+
+        assert _without_scratch_paths(
+            "Here it is.", tmp_path / "root", str(tmp_path / "a.jpg"), tmp_path
+        ) == "Here it is."
 
     def test_a_turn_that_never_called_the_tool_is_not_an_image(self, gated):
         """Prose claiming success is not a picture."""

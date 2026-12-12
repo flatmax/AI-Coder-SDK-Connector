@@ -100,6 +100,7 @@ import {
 import { renderPermissionModeSelector } from './permission-mode.js';
 import { followUpSource, renderTabStrip, tabIsFollowingUp } from './tabs.js';
 import { formatRunDuration } from './helpers.js';
+import { renderImagePeek } from './tool-images.js';
 import {
   computeSearchMatches,
   onFileSearchNext,
@@ -248,6 +249,7 @@ export function render(panel) {
         ${panel._streaming ? renderStreamingMessage(panel) : ''}
       </div>
       ${fileMode ? renderFileSearchOverlay(panel) : ''}
+      ${fileMode ? '' : renderImagePeek(panel)}
     </div>
     ${renderPeerBanner(panel)}
     ${renderEngineNotice(panel)}

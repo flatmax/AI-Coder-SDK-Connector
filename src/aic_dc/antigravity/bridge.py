@@ -430,9 +430,14 @@ class _Observer:
     """
 
     def __init__(
-        self, feed: Any, translator: Any, consultation_id: str = ""
+        self,
+        feed: Any,
+        translator: Any,
+        consultation_id: str = "",
+        dispatch: Any = None,
     ) -> None:
         self._feed = feed
+        self._dispatch = dispatch
         #: The pump this tab's events came out of, for a consultant that
         #: needs to read the turn back off it.
         self.translator = translator
@@ -446,6 +451,18 @@ class _Observer:
 
     def __call__(self, raw: Any) -> None:
         self._feed(raw)
+
+    def push(self, events: Any) -> None:
+        """Send events the translator made outside its stream to the tab.
+
+        For what is only known after the stream has ended. The one case
+        today is the card for an image the consultant collected
+        (:meth:`~aic_dc.agy.steps.AgyTranslator.image_collected`). Rendering
+        only, like everything else on this object: it goes through the same
+        emit gate as the frames, and with no browser it does nothing.
+        """
+        if self._dispatch is not None:
+            self._dispatch(list(events))
 
 
 class ConsultantBridge:
@@ -843,7 +860,9 @@ class ConsultantBridge:
             # rendering, and rendering is not allowed to fail a
             # consultation. The line between the two is the whole point of
             # this method.
-            events = translator.translate(step)
+            dispatch(translator.translate(step))
+
+        def dispatch(events: list[Any]) -> None:
             request_id = self._turn()
             if self._emit is None or request_id is None:
                 # Once per consultation rather than once per step — a gate
@@ -896,7 +915,7 @@ class ConsultantBridge:
                     agent_id,
                 )
 
-        return _Observer(observe, translator, consultation_id)
+        return _Observer(observe, translator, consultation_id, dispatch)
 
     async def _push(self, event: Any, request_id: str) -> None:
         try:
@@ -1359,12 +1378,35 @@ class ConsultantBridge:
                 )
         except (ConsultationError, MissingCredentialsError) as exc:
             return _text(f"The image could not be generated: {exc}")
+        self._note_written(result.path)
         return _text(
             f"Image written to {result.path} ({result.bytes_written:,} bytes). "
-            "The path is repo-relative and verified on disk; the file tree "
-            "and the viewer can open it."
+            "The path is repo-relative and verified on disk. Its extension is "
+            "the format the image model produced, which may differ from the "
+            "one requested."
             + (f"\n\nThe model said: {result.summary}" if result.summary else "")
         )
+
+    def _note_written(self, path: str) -> None:
+        """Tell every browser's file tree that the image is on disk.
+
+        The tree reloads on a ``filesModified`` push. On this engine that
+        push comes from the ``PostToolUse`` hook, which matches only the
+        CLI's write tools. The image is copied in by the consultant, not
+        written by a tool call the hook can see, so until 2026-12-12 the
+        tree went on listing the folder without it. Seen live: the
+        thumbnail drew in the generator's tab and the tree did not move
+        (AG-R-39).
+
+        Repo-relative and session-wide, like the hook's own push. Sent and
+        not awaited: the tool's answer does not wait on a tree.
+
+        Does **not** queue a re-index. The symbol and doc indexes do not
+        read raster images, so there is nothing for them to catch up on.
+        """
+        if self._emit is None or not path:
+            return
+        self._schedule(Event("filesModified", [path], turn_scoped=False), None)
 
     # ------------------------------------------------------------------
     # Server

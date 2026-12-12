@@ -66,8 +66,10 @@ export function setRepoRoot(root) {
   repoRoot = root;
 }
 
-/** The published root. Exported for assertions; production code passes it
- * implicitly by omitting `toRepoPath`'s second argument. */
+/** The published root. Production code passes it implicitly by omitting
+ * `toRepoPath`'s second argument. The one production reader is
+ * chat-panel/tool-images.js, which must tell "not yet known" from "outside
+ * the repository": `toRepoPath` returns the same absolute path for both. */
 export function getRepoRoot() {
   return repoRoot;
 }

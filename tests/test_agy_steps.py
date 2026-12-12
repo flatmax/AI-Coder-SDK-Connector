@@ -1199,7 +1199,7 @@ class TestASubagentIsAnnounced:
             frame(dict(SUBAGENT_ACTIVE, subagent_info={"subagents": [entry]}))
         )
         assert names(events) == ["subagentEvent"]
-        assert events[0].payload["agent_id"] == "agy-subagent-2-0"
+        assert events[0].payload["agent_id"] == "agy-subagent-r1-2-0"
 
     def test_a_subagent_step_is_no_longer_an_unknown_step(self):
         """It rendered as two `unknown_step` notices before 2026-09-09,
@@ -1219,6 +1219,177 @@ class TestASubagentIsAnnounced:
     def test_an_empty_announcement_emits_nothing(self):
         t = AgyTranslator("r1")
         assert t.translate(frame(dict(SUBAGENT_ACTIVE, subagent_info={}))) == []
+
+
+# `agy` 1.5.29, recorded 2026-12-11 (AG-R-39): one `invoke_subagent` step,
+# ACTIVE then DONE 70 ms apart, same `step_index`. The ACTIVE entry names no
+# conversation; the DONE one does. Shapes transcribed from the recorded
+# frames, prompt shortened.
+DELEGATION_1529_ENTRY = {
+    "type_name": "image-generator",
+    "role": "Image Generator",
+    "initial_prompt": "Generate an image of a simple red circle …",
+}
+DELEGATION_1529_ACTIVE = {
+    "conversation_id": "b1d377c5",
+    "step_index": 2,
+    "state": "ACTIVE",
+    "step_type": "subagent",
+    "tool_name": "invoke_subagent",
+    "subagent_info": {"subagents": [DELEGATION_1529_ENTRY]},
+}
+DELEGATION_1529_DONE = dict(
+    DELEGATION_1529_ACTIVE,
+    state="DONE",
+    subagent_info={
+        "subagents": [
+            dict(
+                DELEGATION_1529_ENTRY,
+                conversation_id="6d223f9b-d09a-41c1-9c8c-a24addbc64ac",
+            )
+        ]
+    },
+)
+
+
+class TestA1529DelegationIsOneRow:
+    """AG-R-39: one delegation drew two tabs, both "no readable transcript".
+
+    The row was keyed by the entry's conversation id, with a composed id
+    when there was none. On 1.5.29 the ACTIVE frame has none and the DONE
+    frame has one, so one delegation was announced under two ids.
+    """
+
+    def test_active_then_done_is_one_row(self):
+        t = AgyTranslator("r1")
+        first = t.translate(frame(DELEGATION_1529_ACTIVE))[0].payload
+        second = t.translate(frame(DELEGATION_1529_DONE))[0].payload
+        assert first["task_id"] == second["task_id"] == "agy-subagent-r1-2-0"
+        assert first["tool_use_id"] == second["tool_use_id"] == "agy-subagent-r1-2-0"
+        assert len(t._subagents) == 1
+
+    def test_the_conversation_arrives_as_the_agent_id(self):
+        """`agent_id` is the transcript key, so it may arrive late; the
+        browser patches the row by `task_id` and takes the new one."""
+        t = AgyTranslator("r1")
+        first = t.translate(frame(DELEGATION_1529_ACTIVE))[0].payload
+        second = t.translate(frame(DELEGATION_1529_DONE))[0].payload
+        assert first["agent_id"] == "agy-subagent-r1-2-0"
+        assert second["agent_id"] == "6d223f9b-d09a-41c1-9c8c-a24addbc64ac"
+
+    def test_only_a_named_conversation_is_announced_as_one(self):
+        """A composed id names no conversation, so nothing may stop it."""
+        t = AgyTranslator("r1")
+        t.translate(frame(DELEGATION_1529_ACTIVE))
+        assert t.subagents == frozenset()
+        assert t.subagent_conversation("agy-subagent-r1-2-0") == ""
+        t.translate(frame(DELEGATION_1529_DONE))
+        conversation = "6d223f9b-d09a-41c1-9c8c-a24addbc64ac"
+        assert t.subagents == frozenset({conversation})
+        assert t.subagent_conversation("agy-subagent-r1-2-0") == conversation
+        assert t.subagent_conversation(conversation) == conversation
+        assert t.subagent_conversation("someone-else") == ""
+
+    def test_a_stop_on_either_id_settles_the_row_stopped(self):
+        t = AgyTranslator("r1")
+        t.translate(frame(DELEGATION_1529_ACTIVE))
+        t.mark_stopped("agy-subagent-r1-2-0")
+        payload = t.translate(frame(DELEGATION_1529_DONE))[0].payload
+        assert payload["status"] == "stopped"
+
+    def test_a_1_1_27_announcement_keeps_its_conversation_as_its_id(self):
+        """Where the ACTIVE frame does name it, nothing changes."""
+        t = AgyTranslator("r1")
+        t.translate(frame(SUBAGENT_ACTIVE))
+        payload = t.translate(frame(SUBAGENT_DONE))[0].payload
+        assert payload["task_id"] == payload["agent_id"] == "c21acd4d"
+
+    def test_the_composed_id_is_unique_to_its_stream(self):
+        """Two consultations in one turn both delegate at step 2."""
+        first = AgyTranslator("r1", agent_id="consult-1")
+        second = AgyTranslator("r1", agent_id="consult-2")
+        one = first.translate(frame(DELEGATION_1529_ACTIVE))[0].payload
+        two = second.translate(frame(DELEGATION_1529_ACTIVE))[0].payload
+        assert one["task_id"] != two["task_id"]
+
+    def test_a_consultations_subagent_is_marked_as_having_no_transcript(self):
+        """Its transcript is in the consultation's own config root, which
+        is deleted when the call returns; asking for it drew a warning."""
+        scoped = AgyTranslator("r1", agent_id="consult-1")
+        payload = scoped.translate(frame(DELEGATION_1529_ACTIVE))[0].payload
+        assert payload["has_transcript"] is False
+        unscoped = AgyTranslator("r2")
+        assert "has_transcript" not in unscoped.translate(
+            frame(DELEGATION_1529_ACTIVE)
+        )[0].payload
+
+
+class TestACollectedImageHasACard:
+    """``image_collected``: the picture, on the card that made it."""
+
+    CHILD = "6d223f9b-d09a-41c1-9c8c-a24addbc64ac"
+    PATH = "/work/repo/image-test/red-circle.jpg"
+
+    def delegated_call(self):
+        return {
+            "conversation_id": self.CHILD,
+            "tool_info": {
+                "name": "generate_image",
+                "parameters": {"ImageName": "red_circle", "AspectRatio": "1:1"},
+            },
+        }
+
+    def test_a_delegated_image_lands_in_the_subagents_tab(self):
+        t = AgyTranslator("r1", agent_id="consult-1")
+        t.translate(frame(DELEGATION_1529_ACTIVE))
+        t.translate(frame(DELEGATION_1529_DONE))
+        events = t.image_collected(self.delegated_call(), self.PATH)
+        assert names(events) == ["toolUse", "toolResult"]
+        use, result = (e.payload for e in events)
+        # The tab routes by the row's first id, which is `tool_use_id`.
+        assert use["agent_id"] == result["agent_id"] == "agy-subagent-consult-1-2-0"
+        assert use["tool_use_id"] == result["tool_use_id"]
+        assert use["name"] == "generate_image"
+        assert use["input"] == {"ImageName": "red_circle", "AspectRatio": "1:1"}
+        assert result["status"] == "ok"
+        assert result["files_modified"] == [self.PATH]
+
+    def test_the_end_of_the_consultation_does_not_close_it_again(self):
+        """Seen live 2026-12-12: the sweep overwrote the image's result.
+
+        ``settle_pending`` closes every card it has not seen settle, as
+        "the turn ended before this call reported a result" with no files.
+        The browser replaces a card's result, so the thumbnail went with it.
+        """
+        t = AgyTranslator("r1", agent_id="consult-1")
+        t.translate(frame(DELEGATION_1529_ACTIVE))
+        t.translate(frame(DELEGATION_1529_DONE))
+        t.image_collected(self.delegated_call(), self.PATH)
+        assert t.settle_pending() == []
+
+    def test_a_direct_card_is_not_closed_again_either(self):
+        t = AgyTranslator("r1", agent_id="consult-1")
+        t.translate(image_step(state="ACTIVE"))
+        t.image_collected(unwrap(image_step(), "step_update"), self.PATH)
+        assert t.settle_pending() == []
+
+    def test_an_image_from_no_known_row_lands_in_the_turns_scope(self):
+        t = AgyTranslator("r1", agent_id="consult-1")
+        use, result = (
+            e.payload for e in t.image_collected(self.delegated_call(), self.PATH)
+        )
+        assert use["agent_id"] == result["agent_id"] == "consult-1"
+
+    def test_a_direct_call_gets_its_own_card_a_second_result(self):
+        """No second card: the browser replaces a card's result."""
+        t = AgyTranslator("r1", agent_id="consult-1")
+        t.translate(image_step(state="ACTIVE"))
+        t.translate(image_step(state="DONE"))
+        call = unwrap(image_step(), "step_update")
+        events = t.image_collected(call, self.PATH)
+        assert names(events) == ["toolResult"]
+        assert events[0].payload["tool_use_id"] == "agy-tool-4"
+        assert events[0].payload["files_modified"] == [self.PATH]
 
 
 class TestTheVocabularyIsNotClosed:
@@ -1775,6 +1946,18 @@ class TestTheLocatorIsSharedAndDiffers:
         brain = self._brain(tmp_path)
         (brain / CONVERSATION / "duck_1").mkdir()
         assert steps.locate_generated_image(brain, CONVERSATION, "duck") is None
+
+    def test_a_hyphenated_name_is_found_under_agys_underscores(self, tmp_path):
+        """``red-circle`` was saved as ``red_circle_<ms>.jpg`` on 1.5.29 (AG-R-37).
+
+        Without ``allow_newest`` to catch it, the engine's locator would not
+        find a picture with a hyphenated name at all.
+        """
+        brain = self._brain(tmp_path, "red_circle_1796985479955.jpg")
+        found = steps.locate_generated_image(brain, CONVERSATION, "red-circle")
+        assert found.name == "red_circle_1796985479955.jpg"
+
+
 class TestAStoppedSubagentSaysStopped:
     """The word on a stopped row is this host's, and it has to be.
 

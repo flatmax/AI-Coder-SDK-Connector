@@ -2871,6 +2871,66 @@ export const STYLES = css`
     border-top: 1px solid rgba(240, 246, 252, 0.06);
     background: rgba(22, 27, 34, 0.5);
   }
+  /* The images a tool call wrote, drawn under its file chips
+   * (tool-images.js). The tile, lightbox and re-attach button are
+   * the message-image ones; only the size differs, larger because
+   * a generated picture is the point of the card. */
+  .tool-images {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding: 0.4rem 0.5rem 0.5rem;
+    background: rgba(22, 27, 34, 0.5);
+  }
+  .tool-image {
+    width: 160px;
+    height: 160px;
+  }
+  /* The pictures a subagent wrote, shown while its row is hovered
+   * (showImagePeek in tool-images.js). Placed in .messages-wrapper with
+   * offsets the script measures, so it is never clipped by the row or
+   * scrolled with the messages. It never takes the pointer: under the
+   * pointer it would end the hover that shows it. */
+  .image-peek {
+    position: absolute;
+    z-index: 150;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding: 0.5rem;
+    background: var(--bg-secondary, #161b22);
+    border: 1px solid rgba(163, 113, 247, 0.5);
+    border-radius: 6px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    pointer-events: none;
+  }
+  .image-peek-tile {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    max-width: var(--peek-size, 256px);
+  }
+  .image-peek-img {
+    display: block;
+    max-width: var(--peek-size, 256px);
+    max-height: var(--peek-size, 256px);
+    border-radius: 4px;
+  }
+  .image-peek-placeholder {
+    width: var(--peek-size, 256px);
+    height: var(--peek-size, 256px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.6rem;
+    border: 1px dashed rgba(240, 246, 252, 0.15);
+  }
+  .image-peek-tile figcaption {
+    font-size: 0.7rem;
+    color: var(--text-secondary, #8b949e);
+    overflow-wrap: anywhere;
+  }
   .tool-duration {
     font-size: 0.7rem;
     font-variant-numeric: tabular-nums;

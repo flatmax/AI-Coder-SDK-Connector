@@ -97,13 +97,14 @@ import asyncio
 import dataclasses
 import logging
 import os
+import re
 import shutil
 import tempfile
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from aic_dc.agy import install, roots
+from aic_dc.agy import install, roots, subagents
 from aic_dc.agy.gate_server import AgyGateServer, StaticPolicy
 from aic_dc.agy.session import (
     AgyNotInstalledError,
@@ -115,6 +116,7 @@ from aic_dc.agy.steps import (
     AgyTranslator,
     _error_message,
     locate_generated_image,
+    subagent_entries,
     unwrap,
 )
 from aic_dc.antigravity.consultant import (
@@ -283,10 +285,53 @@ _WEB_ONLY_REASON = (
 
 _IMAGE_ONLY_REASON = (
     "This is a one-shot image generation inside another agent's session. "
-    "The only tool you may use is generate_image. Generate the image, "
-    "report the absolute path you wrote it to, and do nothing else — do "
-    "not read, search, or run commands."
+    "You may call generate_image, or hand the request to the built-in "
+    "image-generator subagent, and nothing else. Generate the image, say "
+    "where it was saved in your final reply, and do nothing else — do not "
+    "read, search, send messages, or run commands."
 )
+
+#: The one subagent an image consultation may start
+#: ([AG-R-37](../../../specs5/plan-ag/risks.md#ag-r-37)). From ``agy``
+#: 1.5.29 the model does not call ``generate_image`` itself: it hands the
+#: request to this built-in subagent, which makes the call in a
+#: conversation of its own.
+IMAGE_SUBAGENT = "image-generator"
+
+
+def _image_generator_only(args: Any) -> bool:
+    """Whether an ``invoke_subagent`` call starts only image generators.
+
+    Both of the argument shapes ``agy`` has written are read. 1.5.29 sends
+    one subagent flat, ``{"Prompt", "Role", "TypeName"}``; the October
+    builds sent a ``Subagents`` list, one entry per subagent. Any entry that
+    names another type refuses the whole call, and so does a list with no
+    entries, because a call that starts nothing recognisable is not the
+    image delegation this policy exists to allow.
+
+    This is not what contains the subagent. The gate does that: the
+    subagent's conversation is claimed under this same policy the moment
+    it is announced, so it is held to the same allowlist whatever its
+    type. The condition stops the consultation from starting
+    a general-purpose agent that the policy would then have to refuse one
+    tool at a time.
+    """
+    if not isinstance(args, dict):
+        return False
+    entries = args.get("Subagents")
+    if entries is None:
+        return args.get("TypeName") == IMAGE_SUBAGENT
+    if "TypeName" in args and args.get("TypeName") != IMAGE_SUBAGENT:
+        return False
+    return (
+        isinstance(entries, list)
+        and bool(entries)
+        and all(
+            isinstance(entry, dict) and entry.get("TypeName") == IMAGE_SUBAGENT
+            for entry in entries
+        )
+    )
+
 
 #: Where ``agy`` puts an image, because the caller cannot say. Imported
 #: from :mod:`aic_dc.agy.steps`, which holds both it and the locator and
@@ -303,8 +348,14 @@ SECOND_OPINION_POLICY = StaticPolicy.of(
     conditions={"read_url_content": public_url_call},
 )
 
-#: An image: one tool, which is the capability the call exists for.
-IMAGE_POLICY = StaticPolicy.of({"generate_image", *CONTROL_TOOLS}, _IMAGE_ONLY_REASON)
+#: An image: ``generate_image``, which is the capability the call exists
+#: for, and the delegation ``agy`` 1.5.29 makes it through
+#: ([AG-R-37](../../../specs5/plan-ag/risks.md#ag-r-37)).
+IMAGE_POLICY = StaticPolicy.of(
+    {"generate_image", "invoke_subagent", *CONTROL_TOOLS},
+    _IMAGE_ONLY_REASON,
+    conditions={"invoke_subagent": _image_generator_only},
+)
 
 
 def _web_only_or_fail(policy: StaticPolicy) -> StaticPolicy:
@@ -377,7 +428,10 @@ def _missing_from_binary(
     # The web tools are a capability rather than a need: a binary without
     # them still ends its turn, and calling them missing would attach the
     # "no way to end its turn" sentence to a consultation that had one.
-    return tuple(sorted(frozenset(policy.allowed) - WEB_TOOLS - names))
+    # `invoke_subagent` likewise: a binary that generates images directly
+    # never needs it.
+    optional = WEB_TOOLS | {"invoke_subagent"}
+    return tuple(sorted(frozenset(policy.allowed) - optional - names))
 
 
 def _renamed_tool_note(names: Iterable[str]) -> str:
@@ -855,6 +909,15 @@ class AgyConsultant:
         wins**: asking for ``icon.png`` and receiving JPEG bytes yields
         ``icon.jpg``, because a ``.png`` holding a JPEG is a second lie
         told to make the first one tidy.
+
+        **The call may not be on this stream at all.** From ``agy`` 1.5.29
+        the model hands the request to the ``image-generator`` subagent,
+        whose steps go to a conversation of its own, so the
+        ``generate_image`` call is read back from that subagent's
+        transcript (:func:`_delegated_image_call`). The picture still lands
+        in *this* conversation's directory, measured 2026-12-11, so it is
+        collected from the same place either way
+        ([AG-R-37](../../../specs5/plan-ag/risks.md#ag-r-37)).
         """
         prompt = (prompt or "").strip()
         if not prompt:
@@ -891,7 +954,9 @@ class AgyConsultant:
                 consultation_id=consultation_id,
             )
             summary = translator.response_text().strip()
-            call = _image_call(frames)
+            call = _image_call(frames) or _delegated_image_call(
+                frames, roots.brain_dir(config_root)
+            )
             if call is None:
                 # No tool call at all: the honest reading is that prose
                 # claimed a picture nobody generated, which is what this
@@ -905,6 +970,8 @@ class AgyConsultant:
                 said = f" Antigravity said: {summary}" if summary else ""
                 raise ConsultationError(f"{failure}{said}")
             collected = self._collect(call, frames, output_name, config_root)
+            _show_collected(observer, translator, call, collected)
+            summary = _without_scratch_paths(summary, config_root, collected, self._repo_root)
         return verify_image_write(collected, self._repo_root, summary)
 
     def _collect(
@@ -942,9 +1009,9 @@ class AgyConsultant:
                 f"Antigravity reported generating an image named "
                 f"{image_name!r} and it could not be found under "
                 f"{brain / (conversation_id or '?')} (kept for inspection). "
-                "Its generate_image call completed without an error, so "
-                "either the image was never written or it was written "
-                "somewhere this app does not look."
+                "Its generate_image call reported no error, so either the "
+                "image was never written or it was written somewhere this "
+                "app does not look."
             )
 
         relative = Path(output_name.strip() or source.name)
@@ -1486,6 +1553,150 @@ def _image_call(frames: list[dict[str, Any]]) -> dict[str, Any] | None:
             merged["parameters"] = earlier["tool_info"].get("parameters")
         found = {**earlier, **step, "tool_info": merged}
     return found
+
+
+def _delegated_image_call(
+    frames: list[dict[str, Any]], brain_dir: Path
+) -> dict[str, Any] | None:
+    """The ``generate_image`` call a subagent made for this consultation.
+
+    ``agy`` 1.5.29 delegates image generation to its ``image-generator``
+    subagent, and **the subagent's steps never reach the parent's stream**
+    (the finding :mod:`aic_dc.agy.subagents` was written for). So
+    :func:`_image_call` finds nothing on a successful delegated generation,
+    and the consultation used to report *"generated no image file"* about
+    a picture sitting in its own directory. The parent's ``subagent`` step
+    names each child's conversation, and each child's transcript holds the
+    call and its result. Both were measured on 2026-12-11
+    ([AG-R-37](../../../specs5/plan-ag/risks.md#ag-r-37)).
+
+    Returns the same shape :func:`_image_call` does, so
+    :func:`_image_failure` and :meth:`AgyConsultant._collect` read it
+    unchanged. Every child is read, not only those typed
+    ``image-generator``, because :data:`IMAGE_POLICY` refuses any other
+    type before it starts.
+
+    **The last call that succeeded wins, and only then the last call.** The
+    parent retries: the 2026-12-11 probe started a second subagent after
+    the first hit a 503. A success followed by a failed retry still left a
+    picture to collect, and reporting the failure would discard it.
+    """
+    children: list[str] = []
+    for frame in frames:
+        step = unwrap(frame, "step_update")
+        if step is None or step.get("step_type") != "subagent":
+            continue
+        for entry in subagent_entries(step):
+            child = entry.get("conversation_id")
+            if isinstance(child, str) and child and child not in children:
+                children.append(child)
+    calls: list[dict[str, Any]] = []
+    for child in children:
+        path = subagents.transcript_path(child, brain_dir=brain_dir)
+        if path is not None:
+            calls.extend(_transcript_image_calls(subagents.read_records(path), child))
+    if not calls:
+        return None
+    succeeded = [call for call in calls if call["state"] == "DONE"]
+    return (succeeded or calls)[-1]
+
+
+def _transcript_image_calls(
+    records: list[dict[str, Any]], conversation_id: str
+) -> list[dict[str, Any]]:
+    """Every ``generate_image`` call in one transcript, with its outcome.
+
+    A call is one entry in a ``PLANNER_RESPONSE`` record's ``tool_calls``,
+    and its result is the first later record whose ``step_index`` is the
+    call's own plus one plus the entry's position, which is the arithmetic
+    :mod:`aic_dc.agy.subagents` reads results by. On 1.5.29 a failed result
+    carries ``status: "ERROR"`` and an ``error`` string; a successful one
+    carries ``status: "DONE"`` and its prose.
+
+    A call with no result record keeps an empty ``state``, which
+    :func:`_image_failure` reads as no failure, so the picture is still
+    looked for. That is a transcript read a moment before its last line
+    was written, and the file on disk is better evidence than its absence.
+    """
+    calls: list[dict[str, Any]] = []
+    pending: dict[int, dict[str, Any]] = {}
+    for record in records:
+        index = record.get("step_index")
+        if isinstance(index, int) and index in pending:
+            call = pending.pop(index)
+            status = str(record.get("status") or "")
+            error = record.get("error")
+            if error or status == "ERROR":
+                call["state"] = "ERROR"
+                call["tool_info"]["error"] = error or "no reason was given"
+            else:
+                call["state"] = status
+                call["tool_info"]["output"] = str(record.get("content") or "")
+        if record.get("type") != "PLANNER_RESPONSE" or not isinstance(index, int):
+            continue
+        tool_calls = record.get("tool_calls")
+        if not isinstance(tool_calls, list):
+            continue
+        for position, entry in enumerate(tool_calls):
+            if not isinstance(entry, dict) or entry.get("name") != "generate_image":
+                continue
+            args = entry.get("args")
+            call = {
+                "state": "",
+                "conversation_id": conversation_id,
+                "tool_info": {
+                    "name": "generate_image",
+                    "parameters": dict(args) if isinstance(args, dict) else {},
+                },
+            }
+            calls.append(call)
+            pending[index + 1 + position] = call
+    return calls
+
+
+def _show_collected(
+    observer: Any, translator: AgyTranslator, call: dict[str, Any], path: str
+) -> None:
+    """Put the collected image's card in the consultation's tab.
+
+    Rendering only, so it never fails the consultation: the image is
+    already in the repository and verified next, whatever happens here.
+    An observer without ``push`` is a direct caller with no tab.
+    """
+    push = getattr(observer, "push", None)
+    if not callable(push):
+        return
+    try:
+        push(translator.image_collected(call, path))
+    except Exception:  # noqa: BLE001 - a tab is worth less than an image
+        logger.exception("Could not show the collected image %s in its tab", path)
+
+
+def _without_scratch_paths(
+    summary: str, config_root: Path, collected: str, repo_root: Path
+) -> str:
+    """The model's closing words, with its links into the root replaced.
+
+    ``agy`` ends a generation by linking the file where *it* saved it,
+    inside this consultation's root, as a ``file://`` URL. Measured
+    2026-12-12 through the app:
+    ``[red_circle_….jpg](file:///…/consultations/c-61wa_du8/…/red_circle_….jpg)``.
+    That root is deleted as soon as this call returns, so the link handed
+    the asking model a dead path beside the real one. Each such path is
+    replaced with the repository path the image was copied to.
+    """
+    if not summary:
+        return summary
+    try:
+        shown = str(Path(collected).resolve().relative_to(repo_root))
+    except ValueError:
+        shown = collected
+    root = re.escape(str(config_root))
+    # A path ends at whitespace or a closing bracket or quote, and never on
+    # punctuation: in "saved at /…/red_circle.jpg." the full stop is the
+    # sentence's.
+    pattern = rf"(?:file://)?{root}(?:[^\s)\]>\"'`]*[^\s)\]>\"'`.,;:!?])?"
+    return re.sub(pattern, lambda _match: shown, summary)
 
 
 def _image_failure(call: dict[str, Any]) -> str:

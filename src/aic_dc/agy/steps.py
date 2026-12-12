@@ -231,6 +231,12 @@ class AgyTranslator:
         # the announcement, and is the only route to what the subagent
         # actually did.
         self._subagents: dict[str, dict[str, Any]] = {}
+        #: Which row each announcement slot became, by ``(step_index,
+        #: position)``. The slot is what stays the same between a
+        #: delegation's ACTIVE and DONE frames. The conversation id does not:
+        #: ``agy`` 1.5.29 omits it from ACTIVE and only reports it on DONE.
+        #: See :meth:`_subagent`.
+        self._subagent_rows: dict[tuple[int, int], str] = {}
         #: Subagents the user pressed ⏹ on, by conversation id. See
         #: `mark_stopped` — `agy` reports a starved subagent as DONE, so
         #: the terminal word for these is ours rather than the stream's.
@@ -524,8 +530,123 @@ class AgyTranslator:
         unchecked one is "stop any Antigravity conversation on this
         machine by id" — the same containment `agy/subagents.py` states
         for reading one.
+
+        Real conversation ids only. A row keyed by a composed
+        ``agy-subagent-…`` id is not in here until ``agy`` names its
+        conversation; :meth:`subagent_conversation` resolves a row id to
+        it.
         """
-        return frozenset(self._subagents)
+        return frozenset(
+            known["agent_id"]
+            for known in self._subagents.values()
+            if known.get("conversation")
+        )
+
+    def subagent_conversation(self, row_id: str) -> str:
+        """The conversation id behind a subagent row, or ``""``.
+
+        A row keeps the id it was first announced under, so ⏹ sends that
+        id. On ``agy`` 1.5.29 it is the composed ``agy-subagent-…`` one,
+        because the ACTIVE frame names no conversation. A refusal can only
+        be aimed at the conversation itself, so the stop path asks here.
+        Accepts a conversation id as well and returns it unchanged when
+        this turn announced it.
+        """
+        known = self._subagents.get(row_id)
+        if known is None:
+            known = next(
+                (k for k in self._subagents.values() if k["agent_id"] == row_id),
+                None,
+            )
+        if known is None or not known.get("conversation"):
+            return ""
+        return str(known["agent_id"])
+
+    def image_collected(self, call: dict[str, Any], path: str) -> list[Event]:
+        """The card for an image this app copied into the repository.
+
+        The tab for a generated image had no picture in it, for two reasons.
+        On ``agy`` 1.5.29 the ``generate_image`` call is made by the
+        ``image-generator`` subagent, whose steps are not on this stream,
+        so there was no card at all. And the destination is only known
+        after the consultant has collected the file, which is after the
+        stream has ended.
+
+        So the consultant hands the call back here once the file is in
+        the repository. ``call`` is either a step from this stream or a
+        record from the subagent's transcript; both shapes are the ones
+        :func:`~aic_dc.agy.consultant._image_call` and
+        :func:`~aic_dc.agy.consultant._delegated_image_call` return.
+
+        - **A call on this stream** already has its card. This returns a
+          second ``toolResult`` for it with ``files_modified`` filled in;
+          the browser replaces a card's result rather than adding one.
+        - **A delegated call** gets a card of its own, scoped to the
+          subagent's row, so it lands in that subagent's tab. Its input is
+          the call's own arguments from the transcript. It is the call the
+          subagent made, drawn late, and not an invented step.
+
+        ``files_modified`` is what lets the browser draw the picture: a tool
+        card renders a thumbnail for each image file it wrote.
+        """
+        info = call.get("tool_info")
+        info = info if isinstance(info, dict) else {}
+        params = info.get("parameters")
+        params = dict(params) if isinstance(params, dict) else {}
+        index = call.get("step_index")
+        direct = f"agy-tool-{index}" if isinstance(index, int) else ""
+        events: list[Event] = []
+        if direct and direct in self._tools:
+            card_id = direct
+            scope = self._agent_id
+        else:
+            child = str(call.get("conversation_id") or "")
+            row = next(
+                (
+                    row_id
+                    for row_id, known in self._subagents.items()
+                    if child and known["agent_id"] == child
+                ),
+                None,
+            )
+            scope = row or self._agent_id
+            card_id = f"agy-image-{child or len(self._tools)}"
+            card = {
+                "tool_use_id": card_id,
+                "name": "generate_image",
+                "server": None,
+                "input": params,
+                "status": "pending",
+                "invoked_at": _iso_utc(),
+                "gated": True,
+                "agent_id": scope,
+                "server_tool": False,
+            }
+            self._tools[card_id] = card
+            events.append(Event("toolUse", card))
+        preview = f"Image collected into {path}"
+        # Settled here, or `settle_pending` closes the card when the
+        # consultation ends as "the turn ended before this call reported a
+        # result", with no files, and the browser replaces this result
+        # with that one. Seen live 2026-12-12 (AG-R-39).
+        self._settled.add(card_id)
+        events.append(
+            Event(
+                "toolResult",
+                {
+                    "tool_use_id": card_id,
+                    "name": "generate_image",
+                    "status": "ok",
+                    "preview": preview,
+                    "truncated": False,
+                    "full_bytes": len(preview.encode("utf-8")),
+                    "duration_ms": 0,
+                    "agent_id": scope,
+                    "files_modified": [path],
+                },
+            )
+        )
+        return events
 
     def _subagent(self, step: dict[str, Any], index: int, state: str) -> list[Event]:
         """A delegation, as the row and tab the strip already renders.
@@ -561,21 +682,61 @@ class AgyTranslator:
         each gets its own row. The composed fallback id keeps a delegation
         visible if a release ever omits the conversation id — this pump
         renders what it cannot read rather than dropping it.
+
+        **That release is 1.5.29, and only on ACTIVE.** Measured
+        2026-12-11 on a recorded live run (AG-R-39): the ACTIVE frame's entry
+        carries ``type_name``, ``role`` and ``initial_prompt`` and no
+        ``conversation_id``; the DONE frame for the same ``step_index``
+        carries it. Keying the row by the conversation id therefore drew
+        *two* rows for one delegation. The first was a composed-id row
+        that never settled and the second a real-id one, and each opened a
+        tab that read "no readable transcript". So the row is now keyed by
+        its slot, meaning the step index and the entry's position. It keeps
+        the id it was first announced under as ``task_id`` and
+        ``tool_use_id``, and ``agent_id`` becomes the conversation id as
+        soon as one is reported. The browser files a row by ``task_id``
+        first and finds its tab by that key before trying ``agent_id``
+        (``_syncSubagentTab`` in ``subagent-tabs.js``), so this is one tab
+        whose transcript key arrives late.
+
+        **The composed id names its scope**, ``agy-subagent-<scope>-<step>-<n>``
+        with the consultation id or else the request id. A step index is
+        only unique within one stream. Before 1.5.29 the composed id was a
+        fallback nobody reached. Now every delegation is announced under
+        it, and two image consultations in one turn both delegate at step
+        2. The browser keys rows and tabs by this id for the whole session,
+        so a bare ``agy-subagent-2-0`` would put the second delegation in
+        the first one's tab.
+
+        **Inside a consultation the row says it has no transcript.** The
+        subagent's transcript is in the consultation's own root, which is
+        deleted when the consultation ends, and the browser's reader for a
+        consultation's rows is the Claude service, which has never heard of
+        it. Without the flag the tab could only report "no readable
+        transcript" about a subagent that did its work. What the tab shows
+        instead is what :meth:`image_collected` puts there.
         """
         self._absorb_usage(step)
         terminal = state in TERMINAL_STATES
 
         events: list[Event] = []
         for position, entry in enumerate(subagent_entries(step)):
-            agent_id = (
-                str(entry.get("conversation_id") or "")
-                or f"agy-subagent-{index}-{position}"
+            conversation = str(entry.get("conversation_id") or "")
+            slot = (index, position)
+            row_id = (
+                self._subagent_rows.get(slot)
+                or conversation
+                or f"agy-subagent-{self._agent_id or self.request_id}-{index}-{position}"
             )
-            known = self._subagents.get(agent_id)
+            self._subagent_rows[slot] = row_id
+            known = self._subagents.get(row_id)
             if known is None:
                 self.stats.tool_calls += 1
                 known = {
-                    "agent_id": agent_id,
+                    "agent_id": conversation or row_id,
+                    # Whether `agent_id` is `agy`'s own id or the composed
+                    # one. Only a real one can be stopped or read.
+                    "conversation": bool(conversation),
                     # Kept for the tab's content, which is not in this
                     # stream: the subagent's steps go to its own
                     # transcript, and this is the only place its location
@@ -585,7 +746,19 @@ class AgyTranslator:
                     "type_name": str(entry.get("type_name") or ""),
                     "initial_prompt": str(entry.get("initial_prompt") or ""),
                 }
-                self._subagents[agent_id] = known
+                self._subagents[row_id] = known
+            else:
+                if conversation:
+                    known["agent_id"] = conversation
+                    known["conversation"] = True
+                # A later frame may report what an earlier one left out.
+                for field in ("log_uri", "role", "type_name", "initial_prompt"):
+                    if not known[field]:
+                        known[field] = str(entry.get(field) or "")
+            agent_id = known["agent_id"]
+            extra: dict[str, Any] = {}
+            if self._agent_id:
+                extra["has_transcript"] = False
             events.append(
                 Event(
                     "subagentEvent",
@@ -593,9 +766,13 @@ class AgyTranslator:
                         # All three, because `streaming.js` falls back
                         # through them in this order and a payload that
                         # sets only one relies on which fallback ran.
-                        "task_id": agent_id,
+                        # `task_id` and `tool_use_id` are the row's first
+                        # id and never change; `agent_id` is the
+                        # transcript key and may arrive later. See above.
+                        "task_id": row_id,
                         "agent_id": agent_id,
-                        "tool_use_id": agent_id,
+                        "tool_use_id": row_id,
+                        **extra,
                         # Labels only, per the contract. `role` is what
                         # the model called this subagent — "Notes Reader"
                         # — which is the description a Claude `Task`
@@ -614,7 +791,7 @@ class AgyTranslator:
                         # says DONE, measured. See `mark_stopped`.
                         "status": (
                             "stopped"
-                            if agent_id in self._stopped
+                            if agent_id in self._stopped or row_id in self._stopped
                             else SUBAGENT_STATUS.get(state, "running")
                         )
                         if terminal
@@ -1791,6 +1968,10 @@ def locate_generated_image(
         return None
     stem = image_name.strip()
     patterns = [f"{stem}_*", f"{stem}.*"] if stem else []
+    # `ImageName: "red-circle"` was saved as `red_circle_<ms>.jpg` on
+    # 1.5.29 (2026-12-11, AG-R-37). Hyphens become underscores on disk.
+    if "-" in stem:
+        patterns.append(f"{stem.replace('-', '_')}_*")
     if allow_newest:
         patterns.append("*")
     for pattern in patterns:
