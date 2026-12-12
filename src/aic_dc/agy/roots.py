@@ -80,9 +80,15 @@ import logging
 import os
 import shutil
 import tempfile
+import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - not POSIX
+    fcntl = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
 
@@ -449,6 +455,70 @@ def prepare(
 #: ``global`` statement and visible to anything that imported the module.
 _SWEPT: set[bool] = set()
 
+#: The file inside a consultation root that its owner holds an exclusive
+#: ``flock`` on for as long as the root is in use. A dotfile in what ``agy``
+#: sees as ``HOME``, which the vendor never looks at.
+LOCK_NAME = ".aic-dc.lock"
+
+#: How old a root with no lock file has to be before the sweep treats it as
+#: litter. Two kinds of root have no lock file: one that a process is
+#: creating at that moment (between ``mkdtemp`` and the lock, so seconds
+#: old), and one made by a version of this app from before the lock existed,
+#: which may still be running a consultation in another process. A day is far
+#: longer than either can live, and still collects the old litter in the end.
+UNLOCKED_GRACE_SECONDS = 24 * 60 * 60
+
+
+def _hold(root: Path) -> int | None:
+    """Take ``root``'s lock and return the descriptor that holds it.
+
+    ``None`` when it cannot be taken. The root is then only protected by
+    :data:`UNLOCKED_GRACE_SECONDS`, the same way a root from an older version
+    is, which is a narrower safety margin rather than a broken consultation.
+    """
+    if fcntl is None:
+        return None
+    try:
+        fd = os.open(root / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as exc:
+        logger.warning("Could not create the lock for %s: %s", root, exc)
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        os.close(fd)
+        logger.warning("Could not lock %s: %s", root, exc)
+        return None
+    return fd
+
+
+def _abandoned(root: Path, now: float) -> tuple[bool, int | None]:
+    """Whether nobody owns ``root`` any more, and the lock proving it.
+
+    Owned means some process holds the lock: the kernel releases an
+    ``flock`` when its holder dies, ``SIGKILL`` included, so a lock that can
+    be taken belongs to nobody. The descriptor comes back still holding the
+    lock, so a second sweeper cannot pass the same test while this one is
+    still deleting.
+    """
+    try:
+        fd = os.open(root / LOCK_NAME, os.O_RDWR) if fcntl is not None else None
+    except FileNotFoundError:
+        fd = None
+    except OSError:
+        return False, None
+    if fd is None:
+        try:
+            return now - root.stat().st_mtime > UNLOCKED_GRACE_SECONDS, None
+        except OSError:
+            return False, None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return False, None
+    return True, fd
+
 
 @contextmanager
 def ephemeral(
@@ -483,10 +553,20 @@ def ephemeral(
     Removal failures are logged and swallowed. A consultation that
     succeeded and then could not tidy up has still succeeded, and the
     directory is 228 KB inside a directory this app already owns.
+
+    **Locked for as long as it is in use** (AG-R-38). The block holds an
+    exclusive ``flock`` on :data:`LOCK_NAME` inside the root, and
+    :func:`sweep_consultations` leaves alone any root whose lock it cannot
+    take. Without the lock, another app process starting up deleted this
+    root mid-consultation, and the vendor did not stop. It recreated the
+    directories and carried on, with no hooks file, so with no gate. A kept
+    root drops its lock when the block exits, so it is collected like any
+    other leftover.
     """
     parent = roots_dir(config_dir) / "consultations"
     parent.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+    lock = _hold(root)
     kept = False
     try:
         yield prepare(root, config_dir, source=source)
@@ -500,13 +580,17 @@ def ephemeral(
             )
         raise
     finally:
-        if not kept:
-            try:
-                shutil.rmtree(root)
-            except OSError as exc:
-                logger.warning(
-                    "Could not remove the consultation root %s: %s", root, exc
-                )
+        try:
+            if not kept:
+                try:
+                    shutil.rmtree(root)
+                except OSError as exc:
+                    logger.warning(
+                        "Could not remove the consultation root %s: %s", root, exc
+                    )
+        finally:
+            if lock is not None:
+                os.close(lock)
 
 
 def sweep_consultations(config_dir: Path | str) -> int:
@@ -518,14 +602,18 @@ def sweep_consultations(config_dir: Path | str) -> int:
     those otherwise, and each is a small pile of symlinks and a hooks file
     naming a socket that no longer exists.
 
-    **Once per process, and that is load-bearing rather than an
-    optimisation.** Nothing here is filtered by age, because age is not the
-    question — a root belongs to one ``with`` block in one process, so
-    before this process has opened any, everything present is somebody
-    else's litter. After it has opened one, that reasoning stops being
-    true, and a second call would delete a live consultation's root out
-    from under it. Hence the latch: the safe moment is the first one, and
-    there is only one of it.
+    **Only roots nobody holds.** This once assumed that before this process
+    had opened a root, everything present was somebody else's litter. That
+    is wrong whenever two app processes share a config directory: the second
+    one to start deleted the first one's live root (AG-R-38, measured
+    2026-12-11). The vendor kept running with no hooks file, so with no
+    gate. So a root goes only when its owner is provably gone: its
+    :data:`LOCK_NAME` lock can be taken, which the kernel guarantees once
+    the holder has died. A root with no lock file is only taken after
+    :data:`UNLOCKED_GRACE_SECONDS` — see there for which roots those are.
+
+    Still once per process. The lock makes a later sweep safe, but nothing
+    a later sweep could collect would be worth the directory walk.
     """
     if _SWEPT:
         return 0
@@ -533,15 +621,23 @@ def sweep_consultations(config_dir: Path | str) -> int:
     parent = roots_dir(config_dir) / "consultations"
     if not parent.is_dir():
         return 0
+    now = time.time()
     swept = 0
     for child in sorted(parent.iterdir()):
         if not child.is_dir():
+            continue
+        abandoned, lock = _abandoned(child, now)
+        if not abandoned:
+            logger.debug("Leaving the consultation root %s: it may be in use", child)
             continue
         try:
             shutil.rmtree(child)
         except OSError as exc:
             logger.warning("Could not remove the stale consultation root %s: %s", child, exc)
             continue
+        finally:
+            if lock is not None:
+                os.close(lock)
         swept += 1
     if swept:
         logger.info("Removed %d consultation root(s) left by a previous run", swept)

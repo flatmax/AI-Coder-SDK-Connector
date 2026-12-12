@@ -3310,3 +3310,83 @@ What this does **not** do:
 - **Measure Argon for [AG-R-15](#ag-r-15).** If the failing frame was the `result`, Argon finished at
   19 min 3 s, **57 s inside its 1200 s bound**. That is inferred, not measured, but it is the closest
   figure there is, and it says the bound is tight rather than generous.
+
+---
+
+<a id="ag-r-38"></a>
+## AG-R-38 — Sweeping consultation roots deleted live ones, and `agy` then ran ungated **(closed 2026-12-11)**
+
+**Seen 2026-12-11, while verifying [AG-R-37](#ag-r-37).** A live image consultation failed with
+*"generated no image file"*. Its kept root then vanished while it was being inspected. The full test
+suite, started two minutes earlier, was the cause. `AgyConsultant(repo)` with no `config_dir`
+defaults to the real `~/.config/aic-dc`, and its constructor calls `sweep_consultations`, which
+deleted **every** directory under `agy-roots/consultations`. Dozens of tests build the consultant
+that way. `tests/conftest.py` resets the sweep's once-per-process latch before each test, so one run
+swept the developer's real directory again and again. A planted `c-canary-probe` did not survive a
+single such test.
+
+**The belief it replaced:** *"before this process has opened any, everything present is somebody
+else's litter"* (`sweep_consultations`' docstring). Somebody else's, yes. Litter, no. Production
+reaches the same sweep: the Claude Code service builds the consultant when it starts
+(`service.py:929`), and nothing stops several app processes sharing one config directory. Three
+were running on this machine that day. So starting or restarting any app process deleted the root
+of every consultation another process had in flight.
+
+**What a deleted root does to `agy` — measured.** A probe deleted the root 1.5 s after the image
+child's `generate_image` was allowed.
+
+- `agy` did not stop. It recreated the directories it writes to and carried on. Each transcript
+  then held only the records written after the deletion, so the delegated call was missing and the
+  consultation reported *"generated no image file"*. The picture was saved anyway.
+- **The gate was gone.** Deleting the root deleted `.gemini/config/hooks.json`. The child's next
+  call was a `send_message` to the parent. The gate never saw it, and `agy` sent it (*"Message sent
+  to …"*). In the two runs where the root survived, the gate denied that same call. So `agy` reads
+  its hooks file per call, or at least notices it is gone, and treats a missing file as "no hooks".
+  That fails open. **It is the vendor's behaviour, and nothing here changes it.**
+
+**Fixed:**
+
+- `roots.ephemeral` holds an exclusive `flock` on `<root>/.aic-dc.lock` for as long as the block
+  runs. `sweep_consultations` removes a root only if it can take that lock itself. The kernel
+  releases an `flock` when its holder dies, `SIGKILL` included, so a lock that can be taken belongs
+  to nobody. The sweeper holds the lock while it deletes, so two sweepers cannot both pass the test.
+- A root with **no** lock file is removed only after `UNLOCKED_GRACE_SECONDS` (a day). There are two
+  such kinds. One is being created at that moment, between `mkdtemp` and the lock. The other was
+  made by an app from before this change, which may still be running. Both are far younger than a
+  day, and the old ones are still collected in the end.
+- A root kept for inspection (`keep_on_error`) drops its lock when the block exits, so the next
+  start still collects it, as the failure messages say.
+- `tests/conftest.py` redirects `roots.roots_dir` for the real default config directory to a
+  disposable one. Every agy root path is built there, so the suite cannot reach the real
+  consultations, master or seed directories.
+- **Tests:**
+  - A live root survives a sweep.
+  - A root whose holder process was `SIGKILL`ed is swept.
+  - A kept root is swept.
+  - Unlocked roots: a young one is left and an old one is swept.
+  - The real roots directory is unreachable from the suite.
+  - The first three failed with the old sweep restored, which deletes every root.
+- **Live, end-to-end:** a second process ran the real sweep 1.5 s after the image child's
+  `generate_image` was allowed. It removed nothing, the gate denied the child's `send_message`, and
+  the picture was collected ([AG-R-37](#ag-r-37)).
+
+What this does **not** do:
+
+- **Make `agy` fail closed.** Anything else that deletes a live root still turns the gate off for
+  the rest of that run: a user's `rm -rf`, a cleanup script, a disk-full rewrite. Nothing in this
+  app is known to do it any more. A cheap check would close it on our side: the consultation loop
+  could stop the session when the hooks file disappears. That is an unbuilt row in the README.
+- **Cover an orphaned `agy`.** The lock belongs to the app process, and the `agy` child does not
+  inherit it. If the app dies while its `agy` lives on, the next sweep deletes a root a process is
+  still using. The scope teardown ([AG-R-14](#ag-r-14)) normally takes `agy` with it, and with the
+  app gone its gate socket is gone too.
+- **Protect a root that predates the change.** Its owner is protected by the grace period, not a
+  lock. And an app still on the old code deletes every root when it starts, new ones included,
+  until every install runs this code.
+- **Recover the evidence that was lost.** The first verification run's root was deleted before its
+  `logs/chunks/` directory was read. The conclusion that the vendor does not rotate transcripts
+  rests on the two later runs, not on that one.
+
+**Tripwire:** a kept root that disappears before the next start of *this* process, a consultation
+that fails with transcripts that start mid-way, or a child call that went through with no gate
+decision logged for it.
