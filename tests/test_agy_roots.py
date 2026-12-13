@@ -324,28 +324,113 @@ class TestAConsultationsRoot:
                 assert not roots.hooks_file(second).exists()
 
     def test_a_root_a_dead_process_left_behind_is_swept(self, tmp_path):
+        """Its lock file is there and nobody holds it."""
         stale = roots.roots_dir(tmp_path) / "consultations" / "c-abandoned"
         stale.mkdir(parents=True)
+        (stale / roots.LOCK_NAME).write_text("", encoding="utf-8")
         (stale / "litter").write_text("x", encoding="utf-8")
 
         assert roots.sweep_consultations(tmp_path) == 1
         assert not stale.exists()
 
-    def test_it_sweeps_once_and_then_never_again(self, tmp_path, monkeypatch):
-        """The latch is safety, not thrift.
+    def test_a_live_root_is_never_swept(self, tmp_path):
+        """AG-R-38: the sweep deleted another process's live consultation.
 
-        Before this process opens a consultation, everything under that
-        directory is somebody else's litter. Afterwards it is not, and a
-        second sweep would delete a live consultation's root out from under
-        it while the vendor still had files open in it.
+        Measured 2026-12-11. A second process's sweep removed a root while
+        the vendor was using it. The vendor recreated the directories and
+        carried on with no hooks file, which means no gate: the child's
+        ``send_message`` went through without the gate ever seeing it.
+        ``flock`` locks belong to the open file description, so a second
+        open in this same process is refused exactly as another process's
+        would be.
         """
+        with roots.ephemeral(tmp_path) as live:
+            roots._SWEPT.clear()
+            assert roots.sweep_consultations(tmp_path) == 0
+            assert roots.hooks_file(live).parent.is_dir()
+
+    def test_a_root_whose_owner_was_killed_is_swept(self, tmp_path):
+        """The kernel gives the lock back on ``SIGKILL``, not only on exit."""
+        import signal
+        import subprocess
+        import sys
+
+        root = roots.roots_dir(tmp_path) / "consultations" / "c-killed"
+        root.mkdir(parents=True)
+        holder = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import fcntl, os, sys, time\n"
+                "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT)\n"
+                "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+                "print('held', flush=True)\n"
+                "time.sleep(60)\n",
+                str(root / roots.LOCK_NAME),
+            ],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert holder.stdout.readline().strip() == "held"
+            assert roots.sweep_consultations(tmp_path) == 0
+            assert root.is_dir()
+        finally:
+            holder.send_signal(signal.SIGKILL)
+            holder.wait()
+            holder.stdout.close()
+
+        roots._SWEPT.clear()
+        assert roots.sweep_consultations(tmp_path) == 1
+        assert not root.exists()
+
+    def test_a_kept_root_is_swept_by_the_next_process(self, tmp_path):
+        """Kept for inspection is not the same as still in use."""
+        with pytest.raises(ValueError):
+            with roots.ephemeral(tmp_path, keep_on_error=True) as kept:
+                raise ValueError("no image file")
+        assert kept.is_dir()
+
+        assert roots.sweep_consultations(tmp_path) == 1
+        assert not kept.exists()
+
+    def test_a_young_root_without_a_lock_is_left_alone(self, tmp_path):
+        """Being created right now, or owned by an app from before the lock."""
+        young = roots.roots_dir(tmp_path) / "consultations" / "c-unlocked"
+        young.mkdir(parents=True)
+
+        assert roots.sweep_consultations(tmp_path) == 0
+        assert young.is_dir()
+
+    def test_an_old_root_without_a_lock_is_swept(self, tmp_path):
+        old = roots.roots_dir(tmp_path) / "consultations" / "c-from-before"
+        old.mkdir(parents=True)
+        then = old.stat().st_mtime - roots.UNLOCKED_GRACE_SECONDS - 60
+        os.utime(old, (then, then))
+
+        assert roots.sweep_consultations(tmp_path) == 1
+        assert not old.exists()
+
+    def test_it_sweeps_once_and_then_never_again(self, tmp_path, monkeypatch):
+        """Once per process: the lock makes a later sweep safe, not useful."""
         monkeypatch.setattr(roots, "_SWEPT", set())
         roots.sweep_consultations(tmp_path)
 
-        live = roots.roots_dir(tmp_path) / "consultations" / "c-live"
-        live.mkdir(parents=True)
+        stale = roots.roots_dir(tmp_path) / "consultations" / "c-stale"
+        stale.mkdir(parents=True)
+        (stale / roots.LOCK_NAME).write_text("", encoding="utf-8")
         assert roots.sweep_consultations(tmp_path) == 0
-        assert live.is_dir()
+        assert stale.is_dir()
+
+    def test_the_suite_cannot_reach_the_real_roots(self):
+        """``tests/conftest.py`` redirects the real default config dir.
+
+        Without it, a full run swept the developer's real
+        ``~/.config/aic-dc/agy-roots/consultations`` before every test that
+        builds ``AgyConsultant(repo)`` with no ``config_dir``.
+        """
+        real = Path.home() / ".config" / "aic-dc"
+        assert real not in roots.roots_dir(real).parents
 
     def test_sweeping_a_machine_that_has_never_consulted_is_fine(self, tmp_path):
         assert roots.sweep_consultations(tmp_path) == 0

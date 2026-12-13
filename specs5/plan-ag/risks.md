@@ -3310,3 +3310,319 @@ What this does **not** do:
 - **Measure Argon for [AG-R-15](#ag-r-15).** If the failing frame was the `result`, Argon finished at
   19 min 3 s, **57 s inside its 1200 s bound**. That is inferred, not measured, but it is the closest
   figure there is, and it says the bound is tight rather than generous.
+
+---
+
+<a id="ag-r-37"></a>
+## AG-R-37 — `agy` 1.5.29 makes images through a subagent, and the image policy refused it **(closed 2026-12-11)**
+
+**Seen live, 2026-12-11.** Every `generate_image` call through the `aic-dc-antigravity` MCP server
+failed with *"Antigravity generated no image file"*. `agy` 1.5.29 was installed that day, and its
+changelog says image requests now go to a built-in `image-generator` subagent. That subagent writes
+the prompt, checks each result in up to three attempts, and saves the images. So the consultation's
+model called `invoke_subagent` with `TypeName: "image-generator"`. `IMAGE_POLICY` allowed only
+`generate_image` and `finish`, so the gate refused the call and the model reported that it could not
+generate.
+
+**The belief it replaced:** that an image consultation's model calls `generate_image` itself, on the
+stream we read. [AG-R-22](#ag-r-22)'s renamed-tool check did not fire, because the `init` frame still
+advertises `generate_image`. The tool was not renamed. The model just stopped calling it.
+
+**A second fault sat behind the first.** Allowing the delegation alone would not have fixed this. A
+subagent's steps never reach the parent's stream (`subagents.py`, measured 2026-09-10), so
+`_image_call` found no `generate_image` step after a *successful* delegated generation. It would
+still have reported *"generated no image file"*, about a picture sitting in the consultation's own
+directory.
+
+**What was measured.** A throwaway probe ran the real consultant with the delegation allowed, on
+`gemini-4-carbon-medium`, three times. Runs 1 and 2 hit `HTTP 503 No capacity available for model
+gemini-nano-banana-3` (Google's side; run 2's model retried with a second subagent and failed the
+same way). Run 3 produced the picture.
+
+- The parent's `invoke_subagent` arguments are **flat**: `{"Prompt", "Role", "TypeName"}`. The
+  October transcripts had a `Subagents` list.
+- The parent's stream carries only the `subagent` step. Its `subagent_info.subagents[]` names the
+  child's `conversation_id`, which the session claims ([AG-R-14](#ag-r-14)), so the child's calls
+  reached the gate under the same `IMAGE_POLICY`.
+- The child's `transcript_full.jsonl` holds the call: a `PLANNER_RESPONSE` naming `generate_image`
+  with `AspectRatio`, `ImageName` and `Prompt`. Its result sits at the next index. Success is
+  `GENERIC` / `DONE` with *"Generated image is saved at <path>."* Failure is `GENERIC` with
+  `status: "ERROR"` and `error: "image failed to generate: …"`.
+- **The picture lands in the parent's directory**, `brain/<parent>/`, not the child's.
+- `ImageName: "red-circle"` was saved as `red_circle_1796985479955.jpg`: the hyphen became an
+  underscore.
+- The child then calls `send_message` to report back. It is denied, and `agy` hands the child's last
+  reply to the parent anyway, as a *"Subagent … has gone idle"* system message. The `result` frame
+  comes only after that.
+- After a failure, the model tried `schedule` to retry later (denied), then started a second subagent.
+
+**Fixed:**
+
+- `IMAGE_POLICY` allows `invoke_subagent` under the condition `_image_generator_only`. It reads both
+  argument shapes and refuses any call that starts another subagent type, a mixed list or an empty
+  list.
+- `_delegated_image_call` reads each child's transcript for the call and its result, but only when
+  the stream holds no `generate_image` step. The last call that succeeded wins; otherwise the last
+  call. So a success followed by a failed retry still collects the picture. A failure carries the
+  vendor's reason, such as the 503.
+- `_missing_from_binary` treats `invoke_subagent` as optional, as it does the web tools, because an
+  older binary never needs it.
+- `locate_generated_image` also tries the name with underscores. The consultant's newest-file pass
+  already caught the hyphenated name; the engine's locator has no such pass.
+- The refusal text names the delegation, and asks for the path in the final reply rather than in a
+  message.
+- Tests: the delegated success, failure and retry run end-to-end through the fake `agy`, which
+  writes the child transcript and the parent-directory picture in the measured shapes. All three
+  failed with the transcript reader switched off. There are also policy tests for both argument
+  shapes and seven refusals, and tests for result matching and the underscored name.
+
+**Verified live after the fix, 2026-12-11.** All runs used the unpatched consultant, with the real
+`IMAGE_POLICY`.
+
+- **The first verification run failed.** It reported *"generated no image file"* while
+  `blue_square_1796985912671.jpg` sat in the parent's directory. The child's transcript started at
+  step 2, so the `generate_image` call was not in it. The child's `send_message` had gone through.
+  This looked like a vendor that rotates transcripts, and a hole in the gate. **It was neither.** The
+  full test suite was running at the same moment, and it deleted the live root mid-run
+  ([AG-R-38](#ag-r-38)). A later run reproduced both symptoms exactly, by deleting the root 1.5 s
+  after the child's `generate_image` was allowed.
+- **With nothing else running, it worked.** The run recorded every gate decision and copied the
+  root aside before collection. The child was claimed: its `generate_image` was allowed and its
+  `send_message` denied. `_delegated_image_call` found the call in the child's
+  `transcript_full.jsonl`, and the picture (174,753 bytes) was copied into the repository. That
+  transcript was byte-identical to `logs/chunks/transcript_full/00000000.jsonl`. So the transcript is
+  not rotated at this length.
+- **The same, with [AG-R-38](#ag-r-38)'s fix and a second process sweeping mid-run.** The sweep took
+  nothing, the child's `send_message` was denied, and the picture (224,559 bytes) was collected.
+- **One more file was measured:** the parent's `.system_generated/subagents/<child>.json` names the
+  child's conversation, `typeName: "image-generator"` and `spawnStepIndex`. Nothing reads it yet.
+
+What this does **not** do:
+
+- **Contain the subagent by its type.** The condition reads the parent's arguments. The child is
+  contained by the gate: it is claimed under `IMAGE_POLICY`, so it can call `generate_image` and
+  nothing else. On a host without a systemd scope, a child's first call can still beat its claim,
+  which is [AG-R-14](#ag-r-14)'s existing residue. Allowing `invoke_subagent` adds one
+  `image-generator` to that window. In run 3 the claim landed at 9.3 s and the child's first call
+  came at 11.9 s. All of this also assumes the root's hooks file exists for the whole run. Once it
+  is gone, `agy` calls no hook at all ([AG-R-38](#ag-r-38)).
+- **Allow `send_message`.** The idle message already carries the reply, so the denial costs one
+  refusal in each child's transcript and about 3 s.
+- **Fix the engine.** `AgyTranslator._collect_image` collects a picture from a `generate_image` step
+  on the engine's own stream, which a 1.5.29 delegation never puts there. That is inferred from the
+  same mechanism, not measured on an engine session. It is a row in the README's unbuilt table.
+- **Update the subagent tab's reader.** `subagents._spawn_arguments` reads only the `Subagents` list,
+  so it will not list a 1.5.29 spawn from a transcript. Its docstring also says there is no `ERROR`
+  status, which 1.5.29 contradicts, so a failed or refused call inside a subagent tab likely renders
+  as completed. Neither was checked in the UI. It is a row in the README's unbuilt table.
+- **Retry a 503.** Whether to retry is the consultation model's decision, and it made one in run 2.
+- **Classify 1.5.29's new tools.** `scripts/probe_agy_tool_inventory.py` reported
+  `list_plugin_accounts`, `run_workflow` and `search_marketplace` unclassified, and `codebase_search`
+  gone. None of them is permitted under either consultation policy.
+
+**Tripwire:** an image consultation that fails with *"generated no image file"* while
+`brain/<conversation>/` holds a picture, or an `invoke_subagent` refusal in an image consultation's
+tab. `TestAnImage::test_a_delegated_image_is_collected` pins the measured shapes.
+
+---
+
+<a id="ag-r-38"></a>
+## AG-R-38 — Sweeping consultation roots deleted live ones, and `agy` then ran ungated **(closed 2026-12-11)**
+
+**Seen 2026-12-11, while verifying [AG-R-37](#ag-r-37).** A live image consultation failed with
+*"generated no image file"*. Its kept root then vanished while it was being inspected. The full test
+suite, started two minutes earlier, was the cause. `AgyConsultant(repo)` with no `config_dir`
+defaults to the real `~/.config/aic-dc`, and its constructor calls `sweep_consultations`, which
+deleted **every** directory under `agy-roots/consultations`. Dozens of tests build the consultant
+that way. `tests/conftest.py` resets the sweep's once-per-process latch before each test, so one run
+swept the developer's real directory again and again. A planted `c-canary-probe` did not survive a
+single such test.
+
+**The belief it replaced:** *"before this process has opened any, everything present is somebody
+else's litter"* (`sweep_consultations`' docstring). Somebody else's, yes. Litter, no. Production
+reaches the same sweep: the Claude Code service builds the consultant when it starts
+(`service.py:929`), and nothing stops several app processes sharing one config directory. Three
+were running on this machine that day. So starting or restarting any app process deleted the root
+of every consultation another process had in flight.
+
+**What a deleted root does to `agy` — measured.** A probe deleted the root 1.5 s after the image
+child's `generate_image` was allowed.
+
+- `agy` did not stop. It recreated the directories it writes to and carried on. Each transcript
+  then held only the records written after the deletion, so the delegated call was missing and the
+  consultation reported *"generated no image file"*. The picture was saved anyway.
+- **The gate was gone.** Deleting the root deleted `.gemini/config/hooks.json`. The child's next
+  call was a `send_message` to the parent. The gate never saw it, and `agy` sent it (*"Message sent
+  to …"*). In the two runs where the root survived, the gate denied that same call. So `agy` reads
+  its hooks file per call, or at least notices it is gone, and treats a missing file as "no hooks".
+  That fails open. **It is the vendor's behaviour, and nothing here changes it.**
+
+**Fixed:**
+
+- `roots.ephemeral` holds an exclusive `flock` on `<root>/.aic-dc.lock` for as long as the block
+  runs. `sweep_consultations` removes a root only if it can take that lock itself. The kernel
+  releases an `flock` when its holder dies, `SIGKILL` included, so a lock that can be taken belongs
+  to nobody. The sweeper holds the lock while it deletes, so two sweepers cannot both pass the test.
+- A root with **no** lock file is removed only after `UNLOCKED_GRACE_SECONDS` (a day). There are two
+  such kinds. One is being created at that moment, between `mkdtemp` and the lock. The other was
+  made by an app from before this change, which may still be running. Both are far younger than a
+  day, and the old ones are still collected in the end.
+- A root kept for inspection (`keep_on_error`) drops its lock when the block exits, so the next
+  start still collects it, as the failure messages say.
+- `tests/conftest.py` redirects `roots.roots_dir` for the real default config directory to a
+  disposable one. Every agy root path is built there, so the suite cannot reach the real
+  consultations, master or seed directories.
+- **Tests:**
+  - A live root survives a sweep.
+  - A root whose holder process was `SIGKILL`ed is swept.
+  - A kept root is swept.
+  - Unlocked roots: a young one is left and an old one is swept.
+  - The real roots directory is unreachable from the suite.
+  - The first three failed with the old sweep restored, which deletes every root.
+- **Live, end-to-end:** a second process ran the real sweep 1.5 s after the image child's
+  `generate_image` was allowed. It removed nothing, the gate denied the child's `send_message`, and
+  the picture was collected ([AG-R-37](#ag-r-37)).
+
+What this does **not** do:
+
+- **Make `agy` fail closed.** Anything else that deletes a live root still turns the gate off for
+  the rest of that run: a user's `rm -rf`, a cleanup script, a disk-full rewrite. Nothing in this
+  app is known to do it any more. A cheap check would close it on our side: the consultation loop
+  could stop the session when the hooks file disappears. That is an unbuilt row in the README.
+- **Cover an orphaned `agy`.** The lock belongs to the app process, and the `agy` child does not
+  inherit it. If the app dies while its `agy` lives on, the next sweep deletes a root a process is
+  still using. The scope teardown ([AG-R-14](#ag-r-14)) normally takes `agy` with it, and with the
+  app gone its gate socket is gone too.
+- **Protect a root that predates the change.** Its owner is protected by the grace period, not a
+  lock. And an app still on the old code deletes every root when it starts, new ones included,
+  until every install runs this code.
+- **Recover the evidence that was lost.** The first verification run's root was deleted before its
+  `logs/chunks/` directory was read. The conclusion that the vendor does not rotate transcripts
+  rests on the two later runs, not on that one.
+
+**Tripwire:** a kept root that disappears before the next start of *this* process, a consultation
+that fails with transcripts that start mid-way, or a child call that went through with no gate
+decision logged for it.
+
+---
+
+<a id="ag-r-39"></a>
+## AG-R-39 — A generated image reached the repository and nothing on screen showed it **(closed 2026-12-12)**
+
+**Seen live, 2026-12-12**, the first image made through the app after [AG-R-37](#ag-r-37). The
+image was right: a 214,861-byte JPEG at `image-test/red-circle.jpg`. The screen showed two tabs
+for its one `image-generator` delegation. Both held only the prompt, and both ended *"Subagent … has
+no readable transcript"*: one under `agy-subagent-2-0`, one under the child's conversation id. No
+tab, card or chip showed the picture.
+
+**Four faults, one symptom.** Measured on the frames recorded 2026-12-11
+(`/tmp/aicdc-probe/v2.json`, the run that verified AG-R-37), then read against the code:
+
+- **Two rows for one delegation.** On 1.5.29 the `invoke_subagent` step's ACTIVE frame (8.73 s)
+  carries `type_name`, `role` and `initial_prompt` and **no** `conversation_id`. The DONE frame
+  for the same `step_index`, 70 ms later, carries it. `AgyTranslator._subagent` keyed the row by
+  the conversation id and fell back to a composed one, so one delegation was announced under two
+  ids. The browser keys rows and tabs by id, so it drew two.
+- **A transcript that cannot be read.** A consultation's subagent writes its transcript inside
+  the consultation's own root, which is deleted when the call returns. The browser asked the
+  Claude service for it anyway, which has never heard of it, and printed the warning.
+- **No card for the call.** The child's `generate_image` call is only in its own transcript
+  ([AG-R-37](#ag-r-37)), never on the stream the tab is drawn from. The repository path is only
+  known after `_collect` has copied the file, after `agy` has exited.
+- **No way to draw an image.** A tool card names the files it wrote as chips. A chip opens the
+  diff viewer, which refuses binary files. Nothing in the app rendered a repository image.
+
+**The belief it replaced:** that a delegation's conversation id is on every frame that announces
+it. The steps docstring said the id *"is stable across the ACTIVE and DONE frames"*. That was
+measured on 1.1.27 and stopped being true on 1.5.29. The composed fallback, written *"if a release
+ever omits the conversation id"*, became the id of every delegation.
+
+**Fixed:**
+
+- `_subagent` keys a row by its **slot**, the step index and the entry's position. `task_id` and
+  `tool_use_id` keep the id the row was first announced under, and `agent_id` becomes the
+  conversation id once one is reported. The browser finds a tab by `task_id` before `agent_id`
+  (`_syncSubagentTab`), so this is one tab whose transcript key arrives late.
+- The composed id names its stream, `agy-subagent-<consultation or request>-<step>-<n>`. A step
+  index is only unique within one stream, and two image consultations in one turn both delegate at
+  step 2. A bare `agy-subagent-2-0` would have merged them into one tab.
+- A row announced by a consultation's translator carries `has_transcript: false`, so the browser
+  does not ask for a transcript that is gone.
+- `subagents` lists real conversation ids only, and `subagent_conversation` resolves a row id to
+  one. `stop_task` aims the gate's refusal at the conversation and marks both ids stopped. Before
+  this, ⏹ on a 1.5.29 row sent a composed id that names no conversation.
+- After collecting, the consultant passes the call back to the tab's translator.
+  `image_collected` emits a `generate_image` card under the subagent's row, or a second result on
+  the card if the call was on the stream. Its `files_modified` names the repository file. The
+  bridge's observer gained `push`, which sends those events through the same emit gate as frames.
+- A tool card draws a thumbnail for each image in `files_modified` (`chat-panel/tool-images.js`,
+  [chat.md § Tool Cards](../5-webapp/chat.md#tool-cards)), with the pasted-image lightbox and 📎.
+- The summary returned to the asking model linked the picture where `agy` saved it, inside the
+  deleted root. `_without_scratch_paths` replaces each such path with the repository one. Its first
+  version swallowed a sentence's closing full stop, and a test caught it.
+- The MCP result no longer says the image can be opened in the viewer. It couldn't then. Since
+  2026-12-13 it can (below), and the result was left as it is: it names the file, and a chip for it
+  opens the picture.
+- **Tests:** one row from ACTIVE then DONE; `agent_id` arriving late; composed ids unique per
+  stream; stop resolution for both id kinds; the delegated and direct image cards; the consultant
+  pushing the card into the subagent's tab; the path rewrite; `push` with and without a browser;
+  the thumbnail's read-once, failure, outside-repo and root-not-yet-known cases; the bridge's
+  `filesModified` push after a collected image, and none after a failed one.
+
+**First live check, 2026-12-12 10:37, and a fifth fault it found.** After a restart, one image
+(`image-test/blue-square.jpg`, 189,039 bytes) drew **one** tab, `1 generator`, with
+`has_transcript: false` and no warning. The late `generate_image` card was in it. The model's link
+now pointed into the repository. But the card read *"The turn ended before this call reported a
+result"*, with `files_modified: []`, so there was no thumbnail. `settle_pending` closes every card
+it has not seen settle when a consultation ends, and `image_collected` had registered its card
+without settling it. The browser replaces a card's result, so the sweep's result overwrote the
+real one. `image_collected` now settles the card it reports. Two tests run the sweep after it, and
+both failed with that one line removed. The earlier tests never ran the sweep, which is how this
+got past them. Read from the live page in the same check: `Repo.get_file_base64` returned the
+picture (a 252,075-character data URI), and the bundle the restart built contains the thumbnail
+code.
+
+**Second live check, 2026-12-12 10:58, and a sixth fault it found.** The app was restarted at
+10:55:32, after the settling fix. One image (`image-test/green-triangle.jpg`, 175,692 bytes) drew
+one `1 generator` tab, `has_transcript: false`, no warning. Its `generate_image` card was `ok` with
+`files_modified` naming the file. The panel had read the picture once (a 234,279-character data
+URI). With the tab open, `.tool-images` held one `<img>`, 1024×1024 drawn at 160×160, and the
+screenshot showed the triangle. **The thumbnail works.** But the file tree still listed
+`image-test/` as `blue-square.jpg` and `red-circle.jpg`, without the new file. The tree reloads on a
+`filesModified` push. On the Claude engine that push comes from the `PostToolUse` hook, which
+matches the CLI's write tools by `file_path`. The consultant copies the image in itself, so no hook
+ever saw it. `ConsultantBridge._note_written` now pushes `filesModified` with the repo-relative
+path after a verified write, session-wide like the hook's push. It queues no re-index: the doc
+index reads `.md`, `.markdown` and `.svg`, and the symbol index reads source, so neither reads a
+raster image.
+
+**Third live check, 2026-12-12 11:24.** The app was restarted at 11:22:48, and the bundle was
+rebuilt at 11:22:57. One image (`image-test/orange-star.jpg`, 202,121 bytes) was generated. With no
+manual refresh, the file tree then listed `orange-star.jpg` under `image-test/`, so **the bridge's
+push arrives.** The same restart carried the subagent row's hover preview (chat.md § Subagent
+Activity). A `mouseenter` on the collapsed *Image Generator* row put a 256 px preview of the star 6
+px above the row, aligned with its left edge, and `mouseleave` removed it. The event was dispatched
+from a script, not made with a real pointer: DevTools' hover timed out while the chat streamed.
+
+What this does **not** do:
+
+- **Time the late card.** It is opened and settled in one step, so it reads *0 ms*. That is the
+  time to report the image, not to make it.
+- **Fix the early "completed".** The subagent step's DONE arrives at *dispatch*: 8.80 s in the
+  recording, against 39.81 s for the result. So the row turns green about 30 s before the child
+  finishes. Nothing on the parent's stream says when it does finish.
+- **Show the child's own steps.** The tab holds the prompt and the late image card. The child's
+  transcript is deleted with the consultation root, so its tool calls and prose are gone.
+- **Thumbnail the main chat's card.** The `mcp__aic-dc-antigravity__generate_image` card gets its
+  `files_modified` from `files_written_by`, which does not know this tool. Its input holds the
+  *requested* name, and the format `agy` produces can change the extension, so the input is the
+  wrong source. The real path is in the result text.
+- ~~**Open an image from its chip.** The diff viewer still refuses binary files.~~ ✅ *Done
+  2026-12-13.* PNG, JPEG, GIF and WebP now route to a read-only image viewer, from a chip, a chat
+  mention or the file tree ([`../5-webapp/image-viewer.md`](../5-webapp/image-viewer.md)).
+- **Stop an overwrite.** The consultant's `_collect` copies over an existing file without asking.
+
+**Tripwire:** a delegation drawn as two tabs again, which means `agy` has changed which frame names
+the conversation. Or an image card with no thumbnail, which means `files_modified` did not reach
+the browser. Or a generated image missing from the file tree, which means the bridge's push did not
+arrive.

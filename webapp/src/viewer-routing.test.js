@@ -3,7 +3,12 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { viewerForPath } from './viewer-routing.js';
+import {
+  isRasterImagePath,
+  viewerForPath,
+  viewerForTag,
+  viewerTag,
+} from './viewer-routing.js';
 
 describe('viewerForPath', () => {
   it('routes .svg to the SVG viewer', () => {
@@ -46,5 +51,49 @@ describe('viewerForPath', () => {
     expect(viewerForPath(null)).toBeNull();
     expect(viewerForPath(undefined)).toBeNull();
     expect(viewerForPath(42)).toBeNull();
+  });
+});
+describe('raster images', () => {
+  it('routes PNG, JPEG, GIF and WebP to the image viewer, in any case', () => {
+    for (const path of [
+      'a.png', 'image-test/red-circle.jpg', 'b.jpeg', 'c.gif', 'd.webp',
+      'E.PNG', 'f.JpG',
+    ]) {
+      expect(viewerForPath(path)).toBe('image');
+      expect(isRasterImagePath(path)).toBe(true);
+    }
+  });
+
+  it('leaves SVG to its own viewer and other files to the diff viewer', () => {
+    expect(viewerForPath('a.svg')).toBe('svg');
+    expect(isRasterImagePath('a.svg')).toBe(false);
+    for (const path of ['a.png.bak', 'a.pngx', 'png', 'notes/jpg.md', 'a.bmp']) {
+      expect(viewerForPath(path)).toBe('diff');
+      expect(isRasterImagePath(path)).toBe(false);
+    }
+  });
+
+  it('answers false for anything that is not a path', () => {
+    expect(isRasterImagePath(null)).toBe(false);
+    expect(isRasterImagePath(42)).toBe(false);
+  });
+});
+
+describe('viewer tags', () => {
+  it('names the element for each viewer, and back', () => {
+    for (const [name, tag] of [
+      ['diff', 'aic-diff-viewer'],
+      ['svg', 'aic-svg-viewer'],
+      ['image', 'aic-image-viewer'],
+    ]) {
+      expect(viewerTag(name)).toBe(tag);
+      expect(viewerForTag(tag.toUpperCase())).toBe(name);
+    }
+  });
+
+  it('knows nothing of other names and tags', () => {
+    expect(viewerTag('pdf')).toBeNull();
+    expect(viewerForTag('DIV')).toBeNull();
+    expect(viewerForTag(undefined)).toBeNull();
   });
 });

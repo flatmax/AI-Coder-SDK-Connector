@@ -107,6 +107,12 @@ export function renderTemplate(host) {
           : 'viewer-hidden'}
         @active-file-changed=${host._onActiveFileChanged}
       ></aic-svg-viewer>
+      <aic-image-viewer
+        class=${host._activeViewer === 'image'
+          ? 'viewer-visible'
+          : 'viewer-hidden'}
+        @active-file-changed=${host._onActiveFileChanged}
+      ></aic-image-viewer>
     </div>
 
     <aic-file-nav

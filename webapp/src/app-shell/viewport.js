@@ -207,6 +207,11 @@ export function saveViewportState(host) {
     saveSvgViewportState(host);
     return;
   }
+  // An image has no viewport worth keeping (it opens
+  // fitted), and its path alone routes it on reload. The
+  // diff branch below would record the hidden diff
+  // viewer's file instead, which is not what is on screen.
+  if (host._activeViewer === 'image') return;
   const viewer = host.shadowRoot?.querySelector('aic-diff-viewer');
   if (!viewer) return;
   const file = viewer._file;

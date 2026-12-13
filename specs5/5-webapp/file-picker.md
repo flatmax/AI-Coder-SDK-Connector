@@ -222,6 +222,7 @@ any cleanup. It is a different feature from the one declined here and nobody has
 - Because the failure is the agent's rather than ours, the old machinery is gone: no turn-start binary detection, no trimming of a selected list, no `binaryFilesSkipped` broadcast, and no toast
 - What survives is the useful part. A binary row's tooltip explains that the agent cannot read this file directly and names the Doc Convert tab, in place of the usual gesture list. The explanation is on the row the user is already hovering, rather than in a toast after a turn began. (A per-row **Convert with Doc Convert** context item was specified here and never built; the toolbar's 📄 button, shown when the backend reports markitdown is installed, is the entry point that exists)
 - After conversion the user points at the produced sibling markdown, which the agent can read
+- **Clicking a raster image row opens it** (PNG, JPEG, GIF, WebP; 2026-12-13). The click dispatches `navigate-file` like any other row, and routing sends it to the read-only image viewer ([image-viewer.md](image-viewer.md)) instead of the diff viewer, which refuses binary files. The row's tooltip is still the binary one, and for an image it is wrong twice: Claude's `Read` does take a PNG or JPEG, and Doc Convert is no use for a picture. Tracked in [`../next.md`](../next.md)
 
 ## Context Menu
 ### File Items

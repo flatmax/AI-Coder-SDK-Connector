@@ -25,6 +25,7 @@ import { unsafeHTML } from 'lit/directives/unsafe-html.js';
 import { renderEditBody } from '../edit-block-render.js';
 import { SURFACE, supports } from '../engine-capabilities.js';
 import { findFileMentions } from '../file-mentions.js';
+import { markImagePaths } from '../image-paths.js';
 import { renderMarkdown } from '../markdown.js';
 import { toRepoPath } from '../repo-path.js';
 import { costLabel, modelUsageLines, taskUsage } from '../turn-cost.js';
@@ -40,6 +41,12 @@ import {
 } from './blocks.js';
 import { revealHealth } from './health-banner.js';
 import { fillComposer } from './helpers.js';
+import {
+  blockImagePaths,
+  hideImagePeek,
+  renderToolImages,
+  showImagePeek,
+} from './tool-images.js';
 
 // ---------------------------------------------------------------
 // Terminal-reason badge
@@ -784,6 +791,9 @@ export function renderTextBlock(panel, block, candidates, settled) {
   if ((settled || block.done) && candidates?.length) {
     rendered = findFileMentions(rendered, candidates);
   }
+  // Same rule for image paths, which need no candidates: a block still
+  // growing is redrawn per chunk, replacing a hovered path under the pointer.
+  if (settled || block.done) rendered = markImagePaths(rendered);
   return html`
     <div class="md-content block-text" data-block-id=${block.block_id}>
       ${unsafeHTML(rendered)}
@@ -989,6 +999,7 @@ export function renderToolCard(panel, block) {
             </div>
           `
         : nothing}
+      ${renderToolImages(panel, files)}
     </div>
   `;
 }
@@ -1403,8 +1414,20 @@ export function renderSubagentRow(panel, row, blocks, candidates, settled) {
     ? `${calls} ${calls === 1 ? 'tool call' : 'tool calls'}`
     : 'transcript';
   const showBlocks = nested.length > 0 && subagentBlocksExpanded(panel, row);
+  // The pictures the subagent wrote, previewed while the row is hovered
+  // (`showImagePeek`). Not while its cards are open: they draw the same
+  // pictures inline. A press or a wheel takes the preview down, because
+  // either can move or remove the row without a `mouseleave`.
+  const images = showBlocks ? [] : blockImagePaths(nested);
   return html`
-    <div class="subagent-row ${live ? 'live' : 'terminal'}" data-agent-id=${row.agent_id || row.key}>
+    <div
+      class="subagent-row ${live ? 'live' : 'terminal'}"
+      data-agent-id=${row.agent_id || row.key}
+      @mouseenter=${(e) => showImagePeek(panel, images, e.currentTarget)}
+      @mouseleave=${() => hideImagePeek(panel)}
+      @mousedown=${() => hideImagePeek(panel)}
+      @wheel=${{ handleEvent: () => hideImagePeek(panel), passive: true }}
+    >
       <div class="subagent-head">
         <span class="subagent-dot ${live ? 'spinning' : ''}"></span>
         ${row.agent_id

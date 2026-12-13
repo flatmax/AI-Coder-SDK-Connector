@@ -9,7 +9,7 @@
 // rendering, Alt+Arrow semantics, debounce window).
 
 import { ALT_ARROW_DEBOUNCE_MS } from './constants.js';
-import { viewerForPath } from '../viewer-routing.js';
+import { viewerForPath, viewerTag } from '../viewer-routing.js';
 import {
   rememberDiffViewport,
   restoreRememberedViewport,
@@ -152,10 +152,7 @@ export function flushAltArrowPending(host) {
   // (zero) scroll, not the outgoing file's.
   rememberDiffViewport(host);
   host.updateComplete.then(() => {
-    const viewer =
-      target === 'svg'
-        ? host.shadowRoot?.querySelector('aic-svg-viewer')
-        : host.shadowRoot?.querySelector('aic-diff-viewer');
+    const viewer = host.shadowRoot?.querySelector(viewerTag(target));
     if (!viewer) return;
     const result = viewer.openFile({ path: targetPath });
     if (target !== 'diff') return;

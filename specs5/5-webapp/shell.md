@@ -84,6 +84,7 @@ All dispatch to window-level custom events that the relevant child components li
   - Markdown files — whether the preview pane was open and the preview's scroll position
   - TeX files — whether the preview pane was open and the preview's scroll position
   - SVG files — the current viewBox (pan/zoom), presentation-mode flag, and which viewer was active (visual SVG vs. Monaco text diff via `toggle-svg-mode`). Persisting the active-viewer choice means a user who switched to text diff for precise editing, then reloaded, returns to the text diff rather than having to re-toggle every session.
+- Raster images — nothing. No viewport is saved while the image viewer is showing: a picture opens fitted, and without the early return the diff branch would record the hidden diff viewer's file. The last-open path is still saved, so a reload reopens the image ([image-viewer.md § Persistence](image-viewer.md#persistence))
 - Not persisted: editor find-widget state, focused side of the diff editor. Adding either is an additive `aic-last-viewport` schema change.
 
 ### Restore Flow
@@ -126,11 +127,11 @@ left over is wide enough, and null otherwise — which the dialog reads as "no r
 
 ## Viewer Background
 
-- Background layer hosts the diff viewer and SVG viewer as siblings, filling the viewport to the right of the docked dialog
+- Background layer hosts the diff viewer, the SVG viewer and the image viewer ([image-viewer.md](image-viewer.md)) as siblings, filling the viewport to the right of the docked dialog
 - A docked `interact` question is drawn *over* this region rather than insetting it further. The viewer keeps its layout and its scroll position underneath, where insetting would relayout Monaco and refit every viewBox each time a question arrived and again when it was answered — a viewer that jumped twice per question, to make room for a panel that is gone in a few seconds
 - Only one is visible at a time — CSS class toggle with a short opacity transition
-- Routing by file extension determines which viewer receives each navigate-file event
-- Both viewers keep independent tab state; switching between file types just toggles the layer
+- Routing by file extension determines which viewer receives each navigate-file event: SVG to the SVG viewer, PNG/JPEG/GIF/WebP to the image viewer, everything else to the diff viewer (`viewer-routing.js`). The shell looks viewers up through the same module's name ↔ tag map rather than naming each element, so a viewer is added in one place
+- Each viewer keeps its own state; switching between file types just toggles the layer. The image viewer holds one file and keeps nothing else
 - **Every `navigate-file` path is normalised against `repo_root` before anything else happens.** Claude Code's file tools take absolute paths, so a tool card's file chip, a turn footer's "files modified" list and the context tab all carry absolute paths, while every `Repo` method takes a repo-relative one and rejects an absolute path outright (it resolves nothing, because resolving would be a way around the containment check). One normalisation here rather than one per dispatcher, and it covers the two side effects as well: the path that gets persisted as last-open and registered with the navigation grid is the relative one, so a bad path cannot survive a reload
 - A path outside the repo root is passed through unchanged rather than rewritten. It has no repo-relative name, and the backend refusing it is the correct outcome — a `../..` walk would ask for a different file
 
@@ -159,7 +160,7 @@ Two consequences worth stating, because both look like bugs from one side:
 
 ### Telling the Server What Is Open
 
-The shell is the one place both viewers' `active-file-changed` events converge, so it is where the server
+The shell is the one place every viewer's `active-file-changed` events converge, so it is where the server
 is told what the user is looking at — `ClaudeCodeService.set_viewer_state`, which feeds the turn framing
 and the `ui_state` tool ([`../3-engine/session.md` § Turn framing](../3-engine/session.md#turn-framing)).
 It is the **only** writer: `chat_streaming`'s `viewer` argument stays null and the service falls back to
@@ -173,8 +174,8 @@ tool exists for.
 - Repeats for one path are deduped against the last value pushed. The event is deliberately re-emitted on
   a same-file `openFile` so the shell can re-run its visibility routing, so without the dedupe every
   redundant open would cost a round trip to say nothing
-- A `null` from the viewer that is *not* visible is ignored. Both viewers emit on their own file changing,
-  and the hidden one emptying does not mean nothing is on screen
+- A `null` from a viewer that is *not* visible is ignored. Every viewer emits on its own file changing,
+  and a hidden one emptying does not mean nothing is on screen
 - The SVG viewer's synthesised `virtual://svg-compare/…` path is reported as nothing open. It is on
   screen, but it is not a file anything can read, and leaving the previous path standing would point the
   agent at a file that is no longer shown

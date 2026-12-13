@@ -1,8 +1,8 @@
 """Fixtures every test in this suite gets, and none of them is optional.
 
-Two of the three are about the developer's own home directory, which the
+Three of the four are about the developer's own home directory, which the
 ``agy`` code reaches into by design: one keeps the suite from *reading* it
-and one keeps the suite from *deleting* out of it. The third undoes a
+and two keep the suite from *deleting* out of it. The fourth undoes a
 once-per-process latch that a test process runs into hundreds of times.
 """
 
@@ -92,3 +92,43 @@ def _no_uninstalling_from_the_developers_home(monkeypatch, tmp_path_factory):
         "GLOBAL_HOOKS",
         tmp_path_factory.mktemp("no-real-global-hooks") / "hooks.json",
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_sweeping_the_developers_consultations(monkeypatch, tmp_path_factory):
+    """Keep the real ``~/.config/aic-dc/agy-roots`` out of every test.
+
+    ``AgyConsultant(repo)`` with no ``config_dir`` defaults to the real
+    ``~/.config/aic-dc``, and its constructor calls
+    :func:`aic_dc.agy.roots.sweep_consultations`, which deletes every
+    directory under ``agy-roots/consultations`` without checking age. Two
+    things combine to make that dangerous here. Dozens of tests build the
+    consultant that way, and :func:`_one_sweep_per_test_not_per_process`
+    re-arms the latch before each one, so a single run sweeps the real
+    directory again and again.
+
+    **This was not hypothetical** — measured 2026-12-11 (AG-R-38). A full
+    run deleted a consultation root that a live diagnosis was still
+    reading, and a planted ``c-canary-probe`` directory did not survive one
+    such test. The same sweep would take a running app's in-flight
+    consultation root out from under ``agy``.
+
+    Redirected at :func:`aic_dc.agy.roots.roots_dir`, because every agy
+    root path — consultations, master and seed — is built there. Only the
+    real default is redirected. A test that passes its own ``config_dir``
+    gets exactly what it asked for.
+    """
+    from pathlib import Path
+
+    from aic_dc.agy import roots
+
+    real = (Path.home() / ".config" / "aic-dc").resolve()
+    stand_in = tmp_path_factory.mktemp("no-real-agy-roots")
+    original = roots.roots_dir
+
+    def roots_dir(config_dir):
+        if Path(config_dir).resolve() == real:
+            return original(stand_in)
+        return original(config_dir)
+
+    monkeypatch.setattr(roots, "roots_dir", roots_dir)

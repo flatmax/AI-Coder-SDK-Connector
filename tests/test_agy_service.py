@@ -1437,7 +1437,10 @@ class TestStoppingOneSubagent:
 
         svc = service(tmp_path)
         translator = AgyTranslator("r1")
-        translator._subagents[self.ANNOUNCED] = {"agent_id": self.ANNOUNCED}
+        translator._subagents[self.ANNOUNCED] = {
+            "agent_id": self.ANNOUNCED,
+            "conversation": True,
+        }
         svc._turns["r1"] = translator
 
         class FakeGate:
@@ -1457,6 +1460,55 @@ class TestStoppingOneSubagent:
         assert answer == {"status": "stopping", "task_id": self.ANNOUNCED}
         assert self.ANNOUNCED in gate.refused
         assert "stopped this subagent" in gate.refused[self.ANNOUNCED]
+
+    def test_a_row_announced_before_its_conversation_stops_that_conversation(
+        self, tmp_path
+    ):
+        """AG-R-39: on ``agy`` 1.5.29 a row keeps a composed id.
+
+        The ACTIVE frame names no conversation, so the row and its ⏹ carry
+        ``agy-subagent-<scope>-<step>-<n>``. The DONE frame 70 ms later names the
+        conversation. The gate can only refuse a conversation, so the stop
+        has to reach that one, and both ids have to settle ``stopped``.
+        """
+        from aic_dc.agy.steps import AgyTranslator
+
+        svc = service(tmp_path)
+        translator = AgyTranslator("r1")
+        row = "agy-subagent-2-0"
+        translator._subagents[row] = {"agent_id": self.ANNOUNCED, "conversation": True}
+        svc._turns["r1"] = translator
+        refused = {}
+        svc._agy_gate = type(
+            "Gate", (), {"refuse_conversation": lambda _s, c, r: refused.update({c: r})}
+        )()
+
+        answer = asyncio.run(svc.stop_task(row))
+
+        assert answer == {"status": "stopping", "task_id": row}
+        assert list(refused) == [self.ANNOUNCED]
+        assert {row, self.ANNOUNCED} <= translator._stopped
+
+    def test_a_row_whose_conversation_is_not_yet_named_is_not_running(
+        self, tmp_path
+    ):
+        """No refusal aimed at a composed id, which names no conversation."""
+        from aic_dc.agy.steps import AgyTranslator
+
+        svc = service(tmp_path)
+        translator = AgyTranslator("r1")
+        row = "agy-subagent-2-0"
+        translator._subagents[row] = {"agent_id": row, "conversation": False}
+        svc._turns["r1"] = translator
+        refused = {}
+        svc._agy_gate = type(
+            "Gate", (), {"refuse_conversation": lambda _s, c, r: refused.update({c: r})}
+        )()
+
+        answer = asyncio.run(svc.stop_task(row))
+
+        assert answer["status"] == "not_running"
+        assert refused == {}
 
     def test_the_reason_tells_the_model_not_to_route_around_it(self, tmp_path):
         """AG-R-11's sentence, one level down.

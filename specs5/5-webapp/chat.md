@@ -145,6 +145,8 @@ A tool card is the unit that carries what the agent *did*, as opposed to what it
 - Body — collapsed by default, with two exceptions. An **edit-shaped call opens itself**, because the diff *is* what the card is about: the header names the file and nothing else, so a collapsed `Edit` row hides the only part a reader is scanning for. An earlier draft kept these shut so a nine-edit turn would not open nine diffs; in practice the hunks are small, the card scrolls, and clicking nine carets to read a turn was the worse trade. A card **waiting on permission stays shut whatever its shape** — the dialog is open over the top with the same diff in it, and the card would be a second copy of a decision being made. An explicit click always wins over both
 - Result — attached to its card by `tool_use_id`. A truncated result is marked as truncated and names the full byte count; there is **no "show all"**, because the engine sends only the preview and the untruncated text never leaves the server, so the button would expand to the content it already showed. Saying how much was withheld is the honest version of that affordance. Error results are **expanded by default**; the status flag is what drives that, not string sniffing
 - Footer — duration, and the files the call modified (each clickable, navigating to the diff viewer)
+- **An image the call wrote is drawn under the footer, not only named in it** (2026-12-12). For each `.png`, `.jpg`/`.jpeg`, `.gif` or `.webp` in `files_modified` the card draws a thumbnail. It uses the pasted-image tile: click for the lightbox, 📎 to attach it to the next message. The bytes come from `Repo.get_file_base64`, read once per path when the card is first drawn and cached on the panel (`tool-images.js`). Before this, a generated image reached the repository and could not be seen anywhere in the app. The chip named it, and the chip opens the diff viewer, which refuses binary files. The chip now opens the picture in the read-only image viewer (2026-12-13, [image-viewer.md](image-viewer.md)); until then it opened nothing useful for an image. **What this does not do:** it draws nothing for a call that does not report the image in `files_modified`. The main chat's own `generate_image` MCP card is one such call (see [plan-ag/risks.md § AG-R-39](../plan-ag/risks.md))
+- **A picture that cannot be shown says why, once.** A failed read is drawn as the missing-image tile with the reason on its tooltip. It is kept, not retried on every repaint. A path outside the repository is not read at all, because the read takes repository-relative paths only. An absolute path met before the repository root has been published is left unjudged, because `toRepoPath` returns the same string for "outside" and "not yet known"
 - **A file chip is labelled with the repo-relative path and carries the engine's absolute one on its tooltip**, per [shell.md § The Same Rule Names Files On Screen](shell.md#the-same-rule-names-files-on-screen). Every path on a card is absolute — the CLI's file tools require it — and an absolute label spends the chip's width on a prefix identical for every file in the repo, putting the part that identifies the file at the end that falls off. The chip is also width-bounded and elided, because the relative name fits the common case and not a deeply nested one
 - **The header's input summary names files by the same rule as everything else** (2026-08-28), so a `Read` reads `file_path=src/a.js`. It was the one place a raw absolute path still showed, and this entry used to say so and call it deliberate: the summary was a `key=value` join built server-side, it did not know which of its keys were paths, and teaching it looked like it needed a per-tool table of path keys — a *third* mechanism answering "absolute → relative" when there were already two. **There was no table.** A value that begins with the repo root is a path *by its shape*, which is the same discriminator the browser's rule already mirrors off the backend's own containment check, so every string value can be offered to `toRepoPath` and the rule declines the ones that are not paths. The join moved to the browser to be where that rule lives (`toolInputSummary`, `block-render.js`); it costs nothing on the wire, because both card builders already shipped the whole `input` dict beside the summary, and it gives live cards and cards read back off a transcript one builder where there were two. Two limits are worth naming: a path *inside* a value is left alone, because the rule renames a path and does not rewrite prose, so an `old_string` quoting an absolute path keeps it; and the cap still truncates from the front, so it falls on the tail
 - The engine kept its own one-liner over a tool input, and that is not a second copy of this: `summarise_tool_input` is the *permission dialog's* headline fallback and the exec payload's fallback when a call carries no `command` key, both of which must exist before a browser is in the picture. Nothing renders both strings, so they are free to differ, and re-pointing the card at that function to save a copy would undo this entry
@@ -273,6 +275,49 @@ Three things stood here and went with the selection ([CC-21](../plan/decisions.m
   about why it is not simply kept: it wrote prose *about* files it had also selected, so the model got
   a sentence and a hint and no path it could act on. The picker's middle-click writes the path itself,
   and ctrl+middle-click writes `@path`, which the CLI expands into a real read
+
+## Image Paths
+Added 2026-12-12 at the user's request: an absolute path to an image, written anywhere in the chat, shows
+the picture while it is hovered.
+
+- **What is marked.** An absolute POSIX path ending in `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` (the
+  tool cards' thumbnail set; SVG has its own viewer), in a user prompt, a peer's message, or an agent's
+  text block. Marked with a dotted underline and a zoom cursor; not a link, and clicking it does nothing
+  new. `webapp/src/image-paths.js`. A *repo-relative* image path is not marked. It stays a file
+  mention, and since 2026-12-13 clicking it opens the image viewer ([image-viewer.md](image-viewer.md)).
+  An absolute path absorbs the mention its tail would have been, so that click is not available on it
+- **Not matched against the file list.** A mention needs the repository's list to know a string is a
+  file. A full path names itself, and whether it can be read is the reader's question, so a path to a
+  file that does not exist is marked too and its hover says so
+- **Marked in code, unlike mentions.** A mention stays out of code because clicking it navigates; this
+  is a hover that changes nothing, and an agent most often names the files it wrote in backticks or a
+  fenced block. Copying is unaffected: the span adds no text
+- **Matched on the text as drawn.** highlight.js can cut a path into tokens. A lone path in an
+  unlabelled or `text` fence is auto-detected as CSS, and `image` and `.jpg` arrive as spans of their
+  own, so matching text segment by segment missed the most common way an agent shows a path. `<span>`
+  tags are read through; every other tag ends a path, so text from two paragraphs or cells never joins.
+  The marked path loses its highlight colours. A path that would cut a span whose text runs on past it
+  is left unmarked rather than produce broken markup
+- **The preview is the subagent row's** (§ *Subagent Activity*): same placement, same 256 px ceiling,
+  same `Repo.get_file_base64` read on first hover, same per-panel cache, gone on leaving, pressing or
+  scrolling. The hover is delegated from the message list, because the path is inside `unsafeHTML`
+  where Lit binds no listeners
+- **Final content only**, like mentions. A text block still streaming is redrawn per chunk, which would
+  replace a hovered path under the pointer; it is marked once it reports `done`
+
+What it does not do:
+
+- **A path outside the repository shows no picture**, only the caption "Outside the repository, so not
+  previewed". `Repo.get_file_base64` reads inside the root and nowhere else
+  ([`repo/paths.py`](../../src/aic_dc/repo/paths.py)), the same limit the tool-card thumbnails accept.
+  Lifting it would mean a new backend read of arbitrary absolute paths, reachable by collaboration
+  participants as well as the host, and was not done without that decision being made
+- **A repo-relative image path does not preview.** `image-test/red-circle.jpg` is a file mention, and
+  clicking it still opens the diff viewer, which refuses binary content. Previewing it on hover is a
+  small extension of the same delegation
+- `~/…`, `file://…`, Windows paths, and paths containing whitespace, quotes, brackets or `&` are not
+  matched
+- Tool-card bodies (a `Bash` result listing paths) and the history browser's previews are not marked
 
 ## Turn Footer
 
@@ -612,6 +657,18 @@ Two of the four are dropped at the row.
   headless CLI capture on 2026-08-25, where a task described as "Find magic word in README" reported
   `summary: "The magic word is **ORCHID**."`. It is the only record in the main transcript of what the
   subagent *concluded*, so it survives the collapse.
+- **A picture survives it too, as a hover preview.** Added 2026-12-12, at the user's request after the
+  first generated image was drawn. A collapsed row hides the card holding the thumbnail, so hovering a
+  row whose cards wrote an image shows those pictures beside it, captioned with their repo-relative
+  paths. The bytes are read on the first hover, not when the row is drawn, and cached with the cards'
+  thumbnails. The preview opens on the side of the row with more room in the message area, at no more
+  than 256 px. It is placed inside the message area rather than fixed to the window, because the chat
+  can float in a dialog whose `backdrop-filter` throws fixed coordinates off. It never takes the
+  pointer; leaving the row, pressing on it or scrolling over it takes it down. It does **not** appear
+  while the row's cards are open, since they draw the same pictures inline. It cannot be clicked: the
+  lightbox is one click further, on the card in the subagent's tab. Seen on the live page at 11:24 the
+  same day (plan-ag AG-R-39): 256 px, 6 px above the row. The hover there was a dispatched
+  `mouseenter`, so no real pointer has tried it yet.
 
 ### What the Old Agent Tabs Did That This Does Not
 

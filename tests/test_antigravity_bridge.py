@@ -687,6 +687,61 @@ class TestGenerateImage:
         assert "outside the repository" in body(result)
 
 
+class TestTheFileTreeIsToldAboutTheImage:
+    """AG-R-39. The consultant copies the picture into the repository
+    itself, not through a ``Write``, so the ``PostToolUse`` hook that
+    reloads every browser's tree never sees it. Seen live 2026-12-12: the
+    thumbnail drew and the tree went on listing the folder without it."""
+
+    IMAGE = TestGenerateImage.IMAGE
+
+    def bridge(self, consultant):
+        seen = []
+
+        async def emit(event, rid):
+            seen.append((event, rid))
+
+        return ConsultantBridge(consultant, emit=emit, request_id=lambda: "req-1"), seen
+
+    @staticmethod
+    async def settled():
+        """Let the bridge's fire-and-forget sends run."""
+        for _ in range(3):
+            await asyncio.sleep(0)
+
+    @pytest.mark.asyncio
+    async def test_a_collected_image_reloads_every_tree(self):
+        bridge, seen = self.bridge(FakeConsultant(image=self.IMAGE))
+        await bridge.generate_image("a diagram")
+        await self.settled()
+        pushes = [(e, rid) for e, rid in seen if e.name == "filesModified"]
+        assert len(pushes) == 1
+        event, rid = pushes[0]
+        # The path form the write hook pushes, and session-wide like it:
+        # every watching browser has the same tree.
+        assert event.payload == ["docs/architecture.png"]
+        assert event.turn_scoped is False
+        assert rid is None
+
+    @pytest.mark.asyncio
+    async def test_a_failed_generation_tells_the_tree_nothing(self):
+        bridge, seen = self.bridge(
+            FakeConsultant(raises=ConsultationError("no picture was generated"))
+        )
+        await bridge.generate_image("a diagram")
+        await self.settled()
+        assert not [e for e, _ in seen if e.name == "filesModified"]
+
+    @pytest.mark.asyncio
+    async def test_with_no_browser_the_image_is_still_reported(self, caplog):
+        result = await ConsultantBridge(
+            FakeConsultant(image=self.IMAGE)
+        ).generate_image("a diagram")
+        await self.settled()
+        assert "docs/architecture.png" in body(result)
+        assert "Dropping consultation event" not in caplog.text
+
+
 # ----------------------------------------------------------------------
 # AG-13 — the consultation as its own agent tab
 # ----------------------------------------------------------------------
@@ -946,6 +1001,51 @@ class TestTheConsultationGetsATab:
             "with no observer the consultant needs a second way to build the "
             "answer, and two ways to build one answer is how they disagree"
         )
+
+    @pytest.mark.asyncio
+    async def test_events_made_after_the_stream_still_reach_the_tab(self):
+        """AG-R-39: the collected image's card is made after the last frame.
+
+        The destination of a generated image is only known once the
+        consultant has copied it into the repository, after ``agy`` has
+        exited. ``push`` sends that card through the same gate as the
+        frames, under the same turn.
+        """
+        late = Event(
+            "toolResult",
+            {"tool_use_id": "agy-image-1", "files_modified": ["/r/a.jpg"]},
+        )
+
+        class Late(FakeConsultant):
+            async def second_opinion(
+                self, question, context="", observer=None, consultation_id=None
+            ):
+                observer.push([late])
+                return await super().second_opinion(
+                    question, context, observer, consultation_id
+                )
+
+        bridge, seen = self.bridge_with_emit(Late(answer="ok"))
+        await bridge.second_opinion("Well?")
+        assert (late, "req-1") in seen
+
+    @pytest.mark.asyncio
+    async def test_a_push_with_no_browser_does_nothing(self):
+        """No sink is load-bearing, the pushed one included."""
+        pushed = []
+
+        class Late(FakeConsultant):
+            async def second_opinion(
+                self, question, context="", observer=None, consultation_id=None
+            ):
+                observer.push([Event("toolResult", {"tool_use_id": "x"})])
+                pushed.append(True)
+                return await super().second_opinion(
+                    question, context, observer, consultation_id
+                )
+
+        assert "ok" in body(await ConsultantBridge(Late(answer="ok")).second_opinion("?"))
+        assert pushed == [True]
 
     @pytest.mark.asyncio
     async def test_stop_reaches_the_consultation_by_name(self):

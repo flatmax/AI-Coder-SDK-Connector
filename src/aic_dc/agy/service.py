@@ -994,11 +994,17 @@ class AgyService(AntigravityService):
                 "error": "This session has no permission gate, so there is "
                 "nothing to refuse a subagent's calls through."
             }
-        stopped_on = [
-            translator
-            for translator in self._turns.values()
-            if task_id in translator.subagents
-        ]
+        # The row's id is the one it was first announced under, which on
+        # `agy` 1.5.29 is a composed one: the ACTIVE frame names no
+        # conversation (AG-R-39). The refusal has to be aimed at the
+        # conversation itself, so the translator resolves it.
+        stopped_on: list[Any] = []
+        conversation = ""
+        for translator in self._turns.values():
+            resolved = translator.subagent_conversation(task_id)
+            if resolved:
+                stopped_on.append(translator)
+                conversation = resolved
         if not stopped_on:
             # Not an error: a subagent whose turn has ended is a stale
             # button rather than a bad request, and the browser draws Stop
@@ -1007,12 +1013,13 @@ class AgyService(AntigravityService):
                 "stop_task for %s, which no live turn announced", task_id
             )
             return {"status": "not_running", "task_id": task_id}
-        self._agy_gate.refuse_conversation(task_id, self.STOP_SUBAGENT_REASON)
+        self._agy_gate.refuse_conversation(conversation, self.STOP_SUBAGENT_REASON)
         # The row's terminal word is ours, because `agy` reports a starved
         # subagent as DONE and a green LED over a stop is a lie the user
         # would have to read twice. See `AgyTranslator.mark_stopped`.
         for translator in stopped_on:
             translator.mark_stopped(task_id)
+            translator.mark_stopped(conversation)
         logger.info("Stopped subagent %s by refusing its calls", task_id)
         return {"status": "stopping", "task_id": task_id}
 
