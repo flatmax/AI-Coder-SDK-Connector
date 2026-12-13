@@ -6,8 +6,9 @@ The app shell inspects the file extension on every navigate-file event:
 | Extension | Viewer |
 |---|---|
 | SVG | SVG viewer |
+| PNG, JPEG, GIF, WebP | Image viewer, read-only ([image-viewer.md](image-viewer.md)) |
 | All others | Diff viewer (Monaco) |
-Both viewers live in the same background layer as absolutely positioned siblings. CSS classes toggle opacity and pointer events with a short transition. When either viewer dispatches active-file-changed, the app shell activates the correct layer based on the active file's extension.
+All three viewers live in the same background layer as absolutely positioned siblings. CSS classes toggle opacity and pointer events with a short transition. When a viewer dispatches active-file-changed, the app shell foregrounds that viewer, identified by its element tag.
 
 ## Panel Loading (Ad-Hoc Visual Comparison)
 The file picker's "Open in left panel" / "Open in right panel" context-menu actions and the history browser's equivalent menu items both dispatch a panel-load event carrying the file's textual content, the target panel, a label, and (when the source is a real on-disk file) a repo-relative source path.

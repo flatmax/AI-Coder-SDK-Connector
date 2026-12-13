@@ -54,7 +54,8 @@ export const APP_SHELL_STYLES = css`
       z-index: 0;
     }
     aic-diff-viewer,
-    aic-svg-viewer {
+    aic-svg-viewer,
+    aic-image-viewer {
       position: absolute;
       inset: 0;
       transition: opacity 150ms ease;

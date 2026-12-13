@@ -8,10 +8,11 @@
 // Governing specs:
 //   - specs4/5-webapp/diff-viewer.md (event routing, refresh)
 //   - specs4/5-webapp/svg-viewer.md  (SVG ↔ text-diff swap)
+//   - specs5/5-webapp/image-viewer.md (raster images)
 //   - specs4/5-webapp/file-navigation.md (navigate-file flow)
 
 import { toRepoPath } from '../repo-path.js';
-import { viewerForPath } from '../viewer-routing.js';
+import { viewerForPath, viewerForTag, viewerTag } from '../viewer-routing.js';
 import { dockedPanelRight, syncQuestionDock } from './dialog.js';
 import { reportViewerFile } from './viewer-framing.js';
 import {
@@ -56,6 +57,10 @@ export function onNavigateFile(host, event) {
   // happens on every other file type. The user can
   // toggle back to the visual editor from the diff
   // viewer's mode switch if they want.
+  //
+  // A raster image keeps its route: the diff viewer
+  // cannot show a picture at all, so a hint there would
+  // land on nothing. The image viewer ignores the hint.
   const hasScrollHint =
     (typeof detail.searchText === 'string' && detail.searchText)
     || typeof detail.line === 'number';
@@ -119,10 +124,7 @@ export function onNavigateFile(host, event) {
   // navigate-file firing before first render (rare,
   // but possible during startup).
   host.updateComplete.then(() => {
-    const viewer =
-      target === 'svg'
-        ? host.shadowRoot?.querySelector('aic-svg-viewer')
-        : host.shadowRoot?.querySelector('aic-diff-viewer');
+    const viewer = host.shadowRoot?.querySelector(viewerTag(target));
     if (!viewer) return;
     const result = viewer.openFile({
       path,
@@ -332,14 +334,8 @@ export function onActiveFileChanged(host, event) {
   const chain = event.composedPath ? event.composedPath() : [];
   let newActive = null;
   for (const el of chain) {
-    if (el && el.tagName === 'AIC-SVG-VIEWER') {
-      newActive = 'svg';
-      break;
-    }
-    if (el && el.tagName === 'AIC-DIFF-VIEWER') {
-      newActive = 'diff';
-      break;
-    }
+    newActive = viewerForTag(el?.tagName);
+    if (newActive) break;
   }
   if (newActive) reportViewerFile(host, detail.path, newActive);
   if (!detail.path) return;

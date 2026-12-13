@@ -41,7 +41,12 @@ describe('AppShell viewer routing and navigation', () => {
       );
       if (diff) await diff.updateComplete;
       if (svg) await svg.updateComplete;
+      const image = shell.shadowRoot.querySelector('aic-image-viewer');
+      if (image) await image.updateComplete;
     }
+
+    const navigate = (detail) =>
+      window.dispatchEvent(new CustomEvent('navigate-file', { detail }));
 
     it('renders both viewers in the background layer', async () => {
       const shell = mountShell();
@@ -165,6 +170,83 @@ describe('AppShell viewer routing and navigation', () => {
       expect(diff._file?.path).toBe('a.py');
       expect(svg._files).toHaveLength(1);
       expect(svg._files[0].path).toBe('b.svg');
+    });
+
+    it('navigate-file to a raster image routes to the image viewer', async () => {
+      // Before the image viewer, a PNG went to the diff viewer, which
+      // refuses binary files with a toast: clicking one opened nothing.
+      const shell = mountShell();
+      await settle(shell);
+      navigate({ path: 'image-test/red-circle.jpg' });
+      await settle(shell);
+      const image = shell.shadowRoot.querySelector('aic-image-viewer');
+      const diff = shell.shadowRoot.querySelector('aic-diff-viewer');
+      const svg = shell.shadowRoot.querySelector('aic-svg-viewer');
+      expect(image._path).toBe('image-test/red-circle.jpg');
+      expect(diff._file).toBe(null);
+      expect(svg.hasOpenFiles).toBe(false);
+      expect(shell._activeViewer).toBe('image');
+      expect(image.classList.contains('viewer-visible')).toBe(true);
+      expect(diff.classList.contains('viewer-hidden')).toBe(true);
+      expect(svg.classList.contains('viewer-hidden')).toBe(true);
+    });
+
+    it('keeps an image on the image viewer when the event carries a scroll hint', async () => {
+      // An SVG with a hint goes to the text diff, which can scroll to it.
+      // The diff viewer cannot show a picture at all.
+      const shell = mountShell();
+      await settle(shell);
+      navigate({ path: 'a.png', line: 3, searchText: 'x' });
+      await settle(shell);
+      expect(shell._activeViewer).toBe('image');
+      expect(shell.shadowRoot.querySelector('aic-diff-viewer')._file).toBe(null);
+    });
+
+    it('goes from code to an image and back, each file staying in its viewer', async () => {
+      const shell = mountShell();
+      await settle(shell);
+      navigate({ path: 'a.py' });
+      await settle(shell);
+      navigate({ path: 'b.png' });
+      await settle(shell);
+      expect(shell._activeViewer).toBe('image');
+      navigate({ path: 'a.py' });
+      await settle(shell);
+      const image = shell.shadowRoot.querySelector('aic-image-viewer');
+      const diff = shell.shadowRoot.querySelector('aic-diff-viewer');
+      expect(shell._activeViewer).toBe('diff');
+      expect(diff.classList.contains('viewer-visible')).toBe(true);
+      expect(image.classList.contains('viewer-hidden')).toBe(true);
+      expect(image._path).toBe('b.png');
+    });
+
+    it('opens an image from the absolute path a chip carries', async () => {
+      const shell = mountShell();
+      setRepoRoot('/home/dev/my-repo');
+      await settle(shell);
+      navigate({ path: '/home/dev/my-repo/image-test/a.png' });
+      await settle(shell);
+      expect(shell.shadowRoot.querySelector('aic-image-viewer')._path)
+        .toBe('image-test/a.png');
+    });
+
+    it('stores no viewport while an image is shown', async () => {
+      // The diff viewer is hidden then, and its file is not on screen;
+      // recording it would describe the wrong file.
+      const shell = mountShell();
+      await settle(shell);
+      navigate({ path: 'a.py' });
+      await settle(shell);
+      navigate({ path: 'b.png' });
+      await settle(shell);
+      const setItem = vi.spyOn(Storage.prototype, 'setItem');
+      try {
+        shell._saveViewportState();
+        expect(setItem.mock.calls.filter(([key]) => key.includes('viewport')))
+          .toEqual([]);
+      } finally {
+        setItem.mockRestore();
+      }
     });
 
     it('navigate-file with empty path is ignored', async () => {
@@ -678,6 +760,30 @@ describe('AppShell viewer routing and navigation', () => {
       }
       await settle(shell);
       expect(openSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('Alt+Arrow back to an image opens it in the image viewer', async () => {
+      const shell = mountShell();
+      await settle(shell);
+      const nav = shell.shadowRoot.querySelector('aic-file-nav');
+      nav.openFile('a.png');
+      nav.openFile('b.py');
+      await settle(shell);
+      const image = shell.shadowRoot.querySelector('aic-image-viewer');
+      const diff = shell.shadowRoot.querySelector('aic-diff-viewer');
+      const imageOpen = vi.spyOn(image, 'openFile');
+      const diffOpen = vi.spyOn(diff, 'openFile');
+      vi.useFakeTimers();
+      try {
+        fireAltArrow('left');
+        fireAltRelease();
+        await vi.runAllTimersAsync();
+      } finally {
+        vi.useRealTimers();
+      }
+      await settle(shell);
+      expect(imageOpen).toHaveBeenCalledWith({ path: 'a.png' });
+      expect(diffOpen).not.toHaveBeenCalled();
     });
 
     it('arrow within debounce window resets the timer', async () => {

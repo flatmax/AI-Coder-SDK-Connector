@@ -24,11 +24,7 @@
 //
 // Governing spec: specs5/5-webapp/chat.md § Image Paths.
 
-/**
- * Extensions an image path must end in. The same set the tool cards draw as
- * thumbnails (chat-panel/tool-images.js); SVG has its own viewer.
- */
-const IMAGE_EXT = /\.(?:png|jpe?g|gif|webp)$/i;
+import { isRasterImagePath } from './viewer-routing.js';
 
 /** Cheap pre-filter: most messages name no image at all. */
 const MAYBE_IMAGE = /\.(?:png|jpe?g|gif|webp)/i;
@@ -192,7 +188,7 @@ export function markImagePaths(html) {
     const first = match.index;
     if (!startsAbsolute(first > 0 ? text[first - 1] : '')) continue;
     const path = match[0].replace(TRAILING_PUNCTUATION, '');
-    if (!IMAGE_EXT.test(path)) continue;
+    if (!isRasterImagePath(path)) continue;
     const range = balance(html, starts[first], ends[first + path.length - 1]);
     if (range) ranges.push({ ...range, path });
   }

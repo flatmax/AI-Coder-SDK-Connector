@@ -28,6 +28,7 @@ import { setCapabilities } from '../engine-capabilities.js';
 import '../files-tab/index.js';
 import '../diff-viewer/index.js';
 import '../svg-viewer.js';
+import '../image-viewer.js';
 import '../settings-tab.js';
 import '../context-usage-tab.js';
 import '../sdk-surface-tab.js';

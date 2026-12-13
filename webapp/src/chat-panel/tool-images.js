@@ -29,15 +29,13 @@ import { html, nothing } from 'lit';
 import { IMAGE_TIMEOUT_MS } from '../image-refs.js';
 import { getRepoRoot, toRepoPath } from '../repo-path.js';
 import { withRpcTimeout } from '../rpc.js';
+import { isRasterImagePath } from '../viewer-routing.js';
 import { openLightbox, reattachImage } from './input.js';
-
-/** Extensions drawn as a picture. SVG is left to its own viewer. */
-const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i;
 
 /** The image files among a card's written files, in order. */
 export function toolImagePaths(files) {
   if (!Array.isArray(files)) return [];
-  return files.filter((path) => typeof path === 'string' && IMAGE_FILE.test(path));
+  return files.filter(isRasterImagePath);
 }
 
 /**

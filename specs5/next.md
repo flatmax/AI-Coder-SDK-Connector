@@ -631,7 +631,7 @@ maps to a real field, so a key cannot again be serialised out of nothing.
 ## C. Found while working — correctness and honesty
 
 **Every item in this section was closed** as of 2026-08-28 — built, fixed, or decided — **and § C12
-reopened and closed it again inside one day on 2026-09-11, as § C13 did on 2026-09-23 and § C14 on 2026-10-14.** The closed entries stay because each one holds the reasoning for a change,
+reopened and closed it again inside one day on 2026-09-11, as § C13 did on 2026-09-23 and § C14 on 2026-10-14.** **§ C15 reopened it on 2026-12-13 and is open.** The closed entries stay because each one holds the reasoning for a change,
 and because two of them are the record of an item being blocked by its own framing rather than by any
 work: § C3 on a per-tool table that did not need to exist, § C4 on a three-way display choice the app had
 already made.
@@ -1104,6 +1104,23 @@ sends a subagent's tool calls but not its text or thinking without it, so the su
 ([`5-webapp/subagent-browser.md`](5-webapp/subagent-browser.md)) would have been cards with no
 narration. The pump already files text by `parent_tool_use_id`. `verbatim_prompts` joins
 `sdk_surface.PENDING_OPTIONS` for the main session, for the reason above.
+
+**C15 — Two file-picker affordances still treat an image as an unreadable binary.** *Open. Found
+2026-12-13 while building the image viewer ([`5-webapp/image-viewer.md`](5-webapp/image-viewer.md)),
+which made clicking an image row work and left these two as they were. Both are small.*
+
+- **"Load in left/right panel" fails on an image.** `files-tab/context-menu.js` reads the file with
+  `Repo.get_file_content`, which refuses binary files, so the action ends in *"Failed to load …"*.
+  Even with the bytes, it would dispatch `load-diff-panel` (every non-SVG file goes there) to a
+  Monaco side that cannot draw them. The fix is either to hide the two items on a raster row, or to
+  give the image viewer a two-pane comparison it does not have. Hiding them is the honest small
+  change. Comparing is a feature nobody has asked for
+- **The binary tooltip is wrong for an image.** A binary row's tooltip says *"the agent cannot read
+  this directly; convert it from the Doc Convert tab"* (`file-picker/index.js`, `_tooltipFor`).
+  Claude's `Read` takes PNG, JPEG, GIF and WebP and shows the picture to the model, and Doc Convert
+  (markitdown) is no use for a picture. A raster row wants its own sentence, and clicking now opens
+  it, so it can use the ordinary gesture list. Whether `agy`'s read takes an image is unmeasured. Do
+  not claim it does for that engine without checking
 
 ---
 

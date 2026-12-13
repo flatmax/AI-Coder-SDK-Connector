@@ -3560,7 +3560,9 @@ ever omits the conversation id"*, became the id of every delegation.
 - The summary returned to the asking model linked the picture where `agy` saved it, inside the
   deleted root. `_without_scratch_paths` replaces each such path with the repository one. Its first
   version swallowed a sentence's closing full stop, and a test caught it.
-- The MCP result no longer says the image can be opened in the viewer. It can't.
+- The MCP result no longer says the image can be opened in the viewer. It couldn't then. Since
+  2026-12-13 it can (below), and the result was left as it is: it names the file, and a chip for it
+  opens the picture.
 - **Tests:** one row from ACTIVE then DONE; `agent_id` arriving late; composed ids unique per
   stream; stop resolution for both id kinds; the delegated and direct image cards; the consultant
   pushing the card into the subagent's tab; the path rewrite; `push` with and without a browser;
@@ -3615,7 +3617,9 @@ What this does **not** do:
   `files_modified` from `files_written_by`, which does not know this tool. Its input holds the
   *requested* name, and the format `agy` produces can change the extension, so the input is the
   wrong source. The real path is in the result text.
-- **Open an image from its chip.** The diff viewer still refuses binary files.
+- ~~**Open an image from its chip.** The diff viewer still refuses binary files.~~ ✅ *Done
+  2026-12-13.* PNG, JPEG, GIF and WebP now route to a read-only image viewer, from a chip, a chat
+  mention or the file tree ([`../5-webapp/image-viewer.md`](../5-webapp/image-viewer.md)).
 - **Stop an overwrite.** The consultant's `_collect` copies over an existing file without asking.
 
 **Tripwire:** a delegation drawn as two tabs again, which means `agy` has changed which frame names
