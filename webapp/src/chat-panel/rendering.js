@@ -70,6 +70,7 @@ import {
 } from '../edit-blocks.js';
 import { renderEditCard } from '../edit-block-render.js';
 import { findFileMentions } from '../file-mentions.js';
+import { markImagePaths } from '../image-paths.js';
 import { imageRefKey, imageRefsOf } from '../image-refs.js';
 import { renderMarkdown } from '../markdown.js';
 import { SURFACE, supports } from '../engine-capabilities.js';
@@ -100,7 +101,12 @@ import {
 import { renderPermissionModeSelector } from './permission-mode.js';
 import { followUpSource, renderTabStrip, tabIsFollowingUp } from './tabs.js';
 import { formatRunDuration } from './helpers.js';
-import { renderImagePeek } from './tool-images.js';
+import {
+  hideImagePeek,
+  onImagePathOut,
+  onImagePathOver,
+  renderImagePeek,
+} from './tool-images.js';
 import {
   computeSearchMatches,
   onFileSearchNext,
@@ -237,6 +243,10 @@ export function render(panel) {
         aria-live="polite"
         @scroll=${(e) => onMessagesScroll(panel, e)}
         @click=${(e) => onMessagesClick(panel, e)}
+        @mouseover=${(e) => onImagePathOver(panel, e)}
+        @mouseout=${(e) => onImagePathOut(panel, e)}
+        @mousedown=${() => hideImagePeek(panel)}
+        @wheel=${{ handleEvent: () => hideImagePeek(panel), passive: true }}
       >
         ${panel.messages.length === 0 && !panel._streaming
           ? html`<div class="empty-state">
@@ -596,7 +606,7 @@ export function renderMessage(panel, msg, index) {
   if (msg.role === 'user' && !msg.system_event) {
     bodyHtml = html`
       <div class="md-content">
-        ${unsafeHTML(renderMarkdown(peer ? peerBodyOf(msg.content) : msg.content))}
+        ${unsafeHTML(markImagePaths(renderMarkdown(peer ? peerBodyOf(msg.content) : msg.content)))}
       </div>
     `;
   } else if (followUp) {
@@ -1275,6 +1285,9 @@ export function renderAssistantBody(panel, content, editResults, isStreaming) {
       if (wrapMentions) {
         html_ = findFileMentions(html_, panel.repoFiles);
       }
+      // Final content only, like mentions: a streaming segment is redrawn
+      // per chunk, which would replace a hovered path under the pointer.
+      if (!isStreaming) html_ = markImagePaths(html_);
       return html`
         <div class="md-content">${unsafeHTML(html_)}</div>
       `;

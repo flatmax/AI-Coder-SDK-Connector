@@ -1,0 +1,132 @@
+// An absolute image path written in the chat previews its picture on hover.
+//
+// image-paths.test.js covers which text is marked; this covers the panel:
+// that the marked path is drawn in the messages the user reads, and that
+// hovering it shows the picture through the same preview, read and cache a
+// subagent row uses (tool-images.js).
+//
+// The properties worth failing over:
+//
+//   1. **Both sides of the conversation are marked**: a path the user typed
+//      and a path the agent wrote in a finished text block.
+//   2. **Hovering shows the picture, read once**, by its repository name.
+//   3. **The preview goes when the hover does**: leaving the path, pressing,
+//      or scrolling. Moving within the path does not take it down.
+//   4. **A path that cannot be shown says why** instead of doing nothing.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { resetRepoRoot, setRepoRoot } from '../repo-path.js';
+import { mountPanel, publishFakeRpc, settle } from './test-helpers.js';
+
+const ROOT = '/home/me/repo';
+const PIC = `${ROOT}/image-test/red-circle.jpg`;
+const DATA_URI = 'data:image/jpeg;base64,AAAA';
+
+let read;
+
+beforeEach(() => {
+  setRepoRoot(ROOT);
+  read = vi.fn(async () => ({ data_uri: DATA_URI }));
+  publishFakeRpc({ 'Repo.get_file_base64': read });
+});
+
+afterEach(() => resetRepoRoot());
+
+async function panelWith(messages) {
+  const panel = mountPanel();
+  panel.messages = messages;
+  await settle(panel);
+  return panel;
+}
+
+const root = (panel) => panel.shadowRoot;
+const paths = (panel) => [...root(panel).querySelectorAll('.image-path')];
+const peek = (panel) => root(panel).querySelector('.image-peek');
+
+function pointer(target, type, init = {}) {
+  target.dispatchEvent(new MouseEvent(type, { bubbles: true, composed: true, ...init }));
+}
+
+describe('an image path in the chat', () => {
+  it('is marked in a prompt and in a finished reply, and nowhere else', async () => {
+    const panel = await panelWith([
+      { role: 'user', content: `What is in ${PIC}?` },
+      {
+        role: 'assistant',
+        blocks: [
+          { block_id: 'b0', kind: 'text', content: `A red circle: \`${PIC}\`.`, done: true },
+        ],
+      },
+    ]);
+    const marked = paths(panel);
+    expect(marked).toHaveLength(2);
+    for (const el of marked) {
+      expect(el.getAttribute('data-image-path')).toBe(PIC);
+      expect(el.textContent).toBe(PIC);
+    }
+    // Drawing the path reads nothing: the picture is fetched on hover.
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('shows the picture while hovered, read once, and drops it on leaving', async () => {
+    const panel = await panelWith([{ role: 'user', content: `Look at ${PIC}` }]);
+    const [path] = paths(panel);
+
+    pointer(path, 'mouseover');
+    await settle(panel);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith('image-test/red-circle.jpg');
+    expect(peek(panel).querySelector('img').getAttribute('src')).toBe(DATA_URI);
+    expect(peek(panel).querySelector('figcaption').textContent).toBe('image-test/red-circle.jpg');
+
+    // Crossing into something inside the path is not leaving it.
+    const inner = document.createElement('b');
+    path.appendChild(inner);
+    pointer(path, 'mouseout', { relatedTarget: inner });
+    expect(panel._imagePeek).toBeTruthy();
+
+    pointer(path, 'mouseout', { relatedTarget: null });
+    await settle(panel);
+    expect(peek(panel)).toBeNull();
+
+    // A second hover draws from the cache.
+    pointer(path, 'mouseover');
+    await settle(panel);
+    expect(peek(panel)).not.toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('is taken down by a press or a scroll', async () => {
+    const panel = await panelWith([{ role: 'user', content: `Look at ${PIC}` }]);
+    const [path] = paths(panel);
+    pointer(path, 'mouseover');
+    expect(panel._imagePeek).toBeTruthy();
+    pointer(path, 'mousedown');
+    expect(panel._imagePeek).toBeNull();
+
+    pointer(path, 'mouseover');
+    expect(panel._imagePeek).toBeTruthy();
+    pointer(path, 'wheel');
+    expect(panel._imagePeek).toBeNull();
+  });
+
+  it('says why a picture outside the repository is not shown', async () => {
+    const outside = '/tmp/elsewhere/blue-square.png';
+    const panel = await panelWith([{ role: 'user', content: `And ${outside}?` }]);
+    pointer(paths(panel)[0], 'mouseover');
+    await settle(panel);
+    expect(read).not.toHaveBeenCalled();
+    expect(peek(panel).querySelector('img')).toBeNull();
+    expect(peek(panel).querySelector('figcaption').textContent)
+      .toBe(`${outside}: Outside the repository, so not previewed`);
+  });
+
+  it('leaves other hovers alone', async () => {
+    const panel = await panelWith([{ role: 'user', content: 'No pictures here' }]);
+    const body = root(panel).querySelector('.md-content');
+    pointer(body, 'mouseover');
+    pointer(body, 'mouseout');
+    expect(panel._imagePeek).toBeFalsy();
+  });
+});

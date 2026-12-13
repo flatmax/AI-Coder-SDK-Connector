@@ -16,9 +16,13 @@
 // collapsed by default, so the card holding the thumbnail is out of sight
 // (`renderImagePeek` below). Same read, same cache.
 //
-// Governing spec: specs5/5-webapp/chat.md § Tool Cards and § Subagent
-// Activity; the producer is `AgyTranslator.image_collected`
-// (src/aic_dc/agy/steps.py).
+// So does an absolute image path written in a message, by the user or the
+// agent (`onImagePathOver` below). `markImagePaths` in file-mentions.js
+// marks the path when the message is rendered; this module shows it.
+//
+// Governing spec: specs5/5-webapp/chat.md § Tool Cards, § Subagent
+// Activity and § Image Paths; the producer is
+// `AgyTranslator.image_collected` (src/aic_dc/agy/steps.py).
 
 import { html, nothing } from 'lit';
 
@@ -165,6 +169,7 @@ export function showImagePeek(panel, paths, anchor) {
   const room = Math.max(above ? roomAbove : roomBelow, 0);
   panel._imagePeek = {
     paths,
+    anchor,
     tabId: panel._activeTabId,
     above,
     left: Math.max(PEEK_GAP, row.left - box.left),
@@ -182,6 +187,38 @@ export function hideImagePeek(panel) {
   if (!panel?._imagePeek) return;
   panel._imagePeek = null;
   panel.requestUpdate?.();
+}
+
+/** The marked image path `target` is in, or null. */
+function imagePathAt(target) {
+  return target?.closest?.('.image-path') ?? null;
+}
+
+/**
+ * Preview the picture an image path in a message names, while it is
+ * hovered. Delegated from `.messages`: the path is a span inside
+ * `unsafeHTML`, where Lit binds no listeners (rendering.js).
+ *
+ * `mouseover` fires again for every element the pointer crosses, so a
+ * path already previewed is not measured and drawn a second time.
+ */
+export function onImagePathOver(panel, event) {
+  const anchor = imagePathAt(event?.target);
+  if (!anchor || panel?._imagePeek?.anchor === anchor) return;
+  const path = anchor.getAttribute('data-image-path');
+  if (path) showImagePeek(panel, [path], anchor);
+}
+
+/**
+ * Take an image path's preview down when the pointer leaves the path.
+ *
+ * Only that path's preview: `mouseout` also fires between the path and
+ * anything inside it, and on elements that opened no preview at all.
+ */
+export function onImagePathOut(panel, event) {
+  const anchor = imagePathAt(event?.target);
+  if (!anchor || anchor.contains(event.relatedTarget)) return;
+  if (panel?._imagePeek?.anchor === anchor) hideImagePeek(panel);
 }
 
 /**

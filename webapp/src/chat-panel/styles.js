@@ -2009,6 +2009,19 @@ export const STYLES = css`
     text-decoration: underline;
   }
 
+  /* Absolute image paths — hovering one previews the picture
+   * (onImagePathOver in tool-images.js). Not a link: a dotted
+   * underline says "there is more here" without promising a
+   * click, and the text keeps its own colour, in code or not. */
+  .image-path {
+    text-decoration: underline dotted;
+    text-underline-offset: 2px;
+    cursor: zoom-in;
+  }
+  .image-path:hover {
+    text-decoration-style: solid;
+  }
+
   /* Read-only tab styling. A subagent transcript
    * opened via "View subagents" carries a muted
    * appearance so users can distinguish it at a

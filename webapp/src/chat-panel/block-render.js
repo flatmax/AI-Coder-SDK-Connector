@@ -25,6 +25,7 @@ import { unsafeHTML } from 'lit/directives/unsafe-html.js';
 import { renderEditBody } from '../edit-block-render.js';
 import { SURFACE, supports } from '../engine-capabilities.js';
 import { findFileMentions } from '../file-mentions.js';
+import { markImagePaths } from '../image-paths.js';
 import { renderMarkdown } from '../markdown.js';
 import { toRepoPath } from '../repo-path.js';
 import { costLabel, modelUsageLines, taskUsage } from '../turn-cost.js';
@@ -790,6 +791,9 @@ export function renderTextBlock(panel, block, candidates, settled) {
   if ((settled || block.done) && candidates?.length) {
     rendered = findFileMentions(rendered, candidates);
   }
+  // Same rule for image paths, which need no candidates: a block still
+  // growing is redrawn per chunk, replacing a hovered path under the pointer.
+  if (settled || block.done) rendered = markImagePaths(rendered);
   return html`
     <div class="md-content block-text" data-block-id=${block.block_id}>
       ${unsafeHTML(rendered)}

@@ -276,6 +276,47 @@ Three things stood here and went with the selection ([CC-21](../plan/decisions.m
   a sentence and a hint and no path it could act on. The picker's middle-click writes the path itself,
   and ctrl+middle-click writes `@path`, which the CLI expands into a real read
 
+## Image Paths
+Added 2026-12-12 at the user's request: an absolute path to an image, written anywhere in the chat, shows
+the picture while it is hovered.
+
+- **What is marked.** An absolute POSIX path ending in `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` (the
+  tool cards' thumbnail set; SVG has its own viewer), in a user prompt, a peer's message, or an agent's
+  text block. Marked with a dotted underline and a zoom cursor; not a link, and clicking it does nothing
+  new. `webapp/src/image-paths.js`
+- **Not matched against the file list.** A mention needs the repository's list to know a string is a
+  file. A full path names itself, and whether it can be read is the reader's question, so a path to a
+  file that does not exist is marked too and its hover says so
+- **Marked in code, unlike mentions.** A mention stays out of code because clicking it navigates; this
+  is a hover that changes nothing, and an agent most often names the files it wrote in backticks or a
+  fenced block. Copying is unaffected: the span adds no text
+- **Matched on the text as drawn.** highlight.js can cut a path into tokens. A lone path in an
+  unlabelled or `text` fence is auto-detected as CSS, and `image` and `.jpg` arrive as spans of their
+  own, so matching text segment by segment missed the most common way an agent shows a path. `<span>`
+  tags are read through; every other tag ends a path, so text from two paragraphs or cells never joins.
+  The marked path loses its highlight colours. A path that would cut a span whose text runs on past it
+  is left unmarked rather than produce broken markup
+- **The preview is the subagent row's** (§ *Subagent Activity*): same placement, same 256 px ceiling,
+  same `Repo.get_file_base64` read on first hover, same per-panel cache, gone on leaving, pressing or
+  scrolling. The hover is delegated from the message list, because the path is inside `unsafeHTML`
+  where Lit binds no listeners
+- **Final content only**, like mentions. A text block still streaming is redrawn per chunk, which would
+  replace a hovered path under the pointer; it is marked once it reports `done`
+
+What it does not do:
+
+- **A path outside the repository shows no picture**, only the caption "Outside the repository, so not
+  previewed". `Repo.get_file_base64` reads inside the root and nowhere else
+  ([`repo/paths.py`](../../src/aic_dc/repo/paths.py)), the same limit the tool-card thumbnails accept.
+  Lifting it would mean a new backend read of arbitrary absolute paths, reachable by collaboration
+  participants as well as the host, and was not done without that decision being made
+- **A repo-relative image path does not preview.** `image-test/red-circle.jpg` is a file mention, and
+  clicking it still opens the diff viewer, which refuses binary content. Previewing it on hover is a
+  small extension of the same delegation
+- `~/…`, `file://…`, Windows paths, and paths containing whitespace, quotes, brackets or `&` are not
+  matched
+- Tool-card bodies (a `Bash` result listing paths) and the history browser's previews are not marked
+
 ## Turn Footer
 
 Replaces the edit summary banner. Rendered at the end of the assistant turn, not the top:
