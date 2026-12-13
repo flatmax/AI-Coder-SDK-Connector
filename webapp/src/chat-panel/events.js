@@ -57,6 +57,7 @@ import {
   findBackgroundTurn,
   onChatTabShortcut,
 } from './tabs.js';
+import { noteToolResultImages } from './tool-images.js';
 import {
   onEngineHealth,
   onHookEvent,
@@ -107,6 +108,7 @@ export function bindEventHandlers(panel) {
   panel._onThinkingChunk = (e) => onThinkingChunk(panel, e);
   panel._onToolUse = (e) => onToolUse(panel, e);
   panel._onToolResult = (e) => onToolResult(panel, e);
+  panel._onToolResultImages = (e) => onToolResultImages(panel, e);
   panel._onTurnUsage = (e) => onTurnUsage(panel, e);
   panel._onSessionStarted = (e) => onSessionStarted(panel, e);
   panel._onSubagentEvent = (e) => onSubagentEvent(panel, e);
@@ -290,6 +292,10 @@ export function resumeActiveStreams(panel, activeStreams) {
  *     CLI has written the entry they live in.
  *     Attached to the message the request id names.
  *
+ *   tool-result-images — the same, for pictures a
+ *     tool answered with. Attached to the card by
+ *     tool_use_id.
+ *
  *   agents-spawned — backend pre-spawn signal so
  *     child stream chunks have somewhere to land.
  *
@@ -341,6 +347,7 @@ export function attachEventListeners(panel) {
   window.addEventListener('thinking-chunk', panel._onThinkingChunk);
   window.addEventListener('tool-use', panel._onToolUse);
   window.addEventListener('tool-result', panel._onToolResult);
+  window.addEventListener('tool-result-images', panel._onToolResultImages);
   window.addEventListener('turn-usage', panel._onTurnUsage);
   window.addEventListener('session-started', panel._onSessionStarted);
   attachSessionTitle(panel);
@@ -426,6 +433,7 @@ export function detachEventListeners(panel) {
   window.removeEventListener('thinking-chunk', panel._onThinkingChunk);
   window.removeEventListener('tool-use', panel._onToolUse);
   window.removeEventListener('tool-result', panel._onToolResult);
+  window.removeEventListener('tool-result-images', panel._onToolResultImages);
   window.removeEventListener('turn-usage', panel._onTurnUsage);
   window.removeEventListener('session-started', panel._onSessionStarted);
   detachSessionTitle(panel);
@@ -679,6 +687,21 @@ export function onUserMessageImages(panel, event) {
     restoreImages(panel);
     return;
   }
+}
+
+/**
+ * Handle a `tool-result-images` window event — pointers to the pictures a
+ * tool answered with, arriving after its result.
+ *
+ * Stored by `tool_use_id` and read when the card is drawn
+ * (`noteToolResultImages`), so it does not matter whether the card, its
+ * result or these pointers came first. Not checked against the request
+ * id: the ids are the SDK's and unique, and a card that is not on screen
+ * yet will find them when it is.
+ */
+export function onToolResultImages(panel, event) {
+  const { data } = event.detail || {};
+  if (noteToolResultImages(panel, data?.image_refs)) panel.requestUpdate();
 }
 
 /**

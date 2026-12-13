@@ -146,6 +146,7 @@ A tool card is the unit that carries what the agent *did*, as opposed to what it
 - Result — attached to its card by `tool_use_id`. A truncated result is marked as truncated and names the full byte count; there is **no "show all"**, because the engine sends only the preview and the untruncated text never leaves the server, so the button would expand to the content it already showed. Saying how much was withheld is the honest version of that affordance. Error results are **expanded by default**; the status flag is what drives that, not string sniffing
 - Footer — duration, and the files the call modified (each clickable, navigating to the diff viewer)
 - **An image the call wrote is drawn under the footer, not only named in it** (2026-12-12). For each `.png`, `.jpg`/`.jpeg`, `.gif` or `.webp` in `files_modified` the card draws a thumbnail. It uses the pasted-image tile: click for the lightbox, 📎 to attach it to the next message. The bytes come from `Repo.get_file_base64`, read once per path when the card is first drawn and cached on the panel (`tool-images.js`). Before this, a generated image reached the repository and could not be seen anywhere in the app. The chip named it, and the chip opens the diff viewer, which refuses binary files. The chip now opens the picture in the read-only image viewer (2026-12-13, [image-viewer.md](image-viewer.md)); until then it opened nothing useful for an image. **What this does not do:** it draws nothing for a call that does not report the image in `files_modified`. The main chat's own `generate_image` MCP card is one such call (see [plan-ag/risks.md § AG-R-39](../plan-ag/risks.md))
+- **A picture the call answered with is previewed on its summary** (2026-12-13). A `Read` of an image, or a screenshot, returns the picture to the agent. Hovering the card's summary shows it, and the open body draws it. See § *Tool Result Images*
 - **A picture that cannot be shown says why, once.** A failed read is drawn as the missing-image tile with the reason on its tooltip. It is kept, not retried on every repaint. A path outside the repository is not read at all, because the read takes repository-relative paths only. An absolute path met before the repository root has been published is left unjudged, because `toRepoPath` returns the same string for "outside" and "not yet known"
 - **A file chip is labelled with the repo-relative path and carries the engine's absolute one on its tooltip**, per [shell.md § The Same Rule Names Files On Screen](shell.md#the-same-rule-names-files-on-screen). Every path on a card is absolute — the CLI's file tools require it — and an absolute label spends the chip's width on a prefix identical for every file in the repo, putting the part that identifies the file at the end that falls off. The chip is also width-bounded and elided, because the relative name fits the common case and not a deeply nested one
 - **The header's input summary names files by the same rule as everything else** (2026-08-28), so a `Read` reads `file_path=src/a.js`. It was the one place a raw absolute path still showed, and this entry used to say so and call it deliberate: the summary was a `key=value` join built server-side, it did not know which of its keys were paths, and teaching it looked like it needed a per-tool table of path keys — a *third* mechanism answering "absolute → relative" when there were already two. **There was no table.** A value that begins with the repo root is a path *by its shape*, which is the same discriminator the browser's rule already mirrors off the backend's own containment check, so every string value can be offered to `toRepoPath` and the rule declines the ones that are not paths. The join moved to the browser to be where that rule lives (`toolInputSummary`, `block-render.js`); it costs nothing on the wire, because both card builders already shipped the whole `input` dict beside the summary, and it gives live cards and cards read back off a transcript one builder where there were two. Two limits are worth naming: a path *inside* a value is left alone, because the rule renames a path and does not rewrite prose, so an `old_string` quoting an absolute path keeps it; and the cap still truncates from the front, so it falls on the tail
@@ -209,6 +210,58 @@ protocol-specific need.
 ### Todo Lists
 - `TodoWrite` calls render as a checklist that **replaces** the previous list rather than appending another card, so a long turn shows one live plan instead of fifteen snapshots
 - The list stays visible while the turn runs and collapses to its final state afterwards
+
+### Tool Result Images
+Added 2026-12-13 at the user's request. Hovering `Read` cards for `/tmp/silk/top_small.png` and
+`/tmp/silk/bot_small.png` showed nothing: the header was not marked, the path was outside the repository,
+and the picture in the result had been flattened to text.
+
+- **What qualifies.** Any tool whose result holds image blocks. A `Read` of a PNG, JPEG, GIF or WebP
+  answers with the picture alone. A browser screenshot answers text, image, text. The bytes are in the
+  transcript's `tool_result` entry, and they are what the agent saw
+- **The summary previews them on hover.** A card with pictures marks its summary the way an image path
+  is marked: dotted underline, zoom cursor. Hovering it shows the preview § *Image Paths* and
+  § *Subagent Activity* use: same placement, same 256 px ceiling, gone on leaving, pressing or
+  scrolling. The caption is the `file_path` the call was given, repo-relative when inside the
+  repository, or else the tool's name. Several pictures are numbered (`take_screenshot (1 of 2)`)
+- **The open body draws thumbnails** under the result text, in the pasted-image tile, with the lightbox
+  and 📎. In the open body only, unlike a written image's thumbnail, which is always shown. A written
+  picture is the work. A picture read is what the agent looked at, and the hover already shows it
+  without opening the card
+- **Read from the transcript, not from the file.** So a path outside the repository shows, and the
+  picture is the one the agent saw even if the file has changed or gone since. A pointer is `{session_id,
+  entry_uuid, block, item, media_type, tool_use_id}`. `block` is the `tool_result`'s index in the entry
+  and `item` the image's index inside the result's own content list. `history_image(session_id,
+  entry_uuid, block, item)` resolves it ([../3-engine/history.md](../3-engine/history.md)). It is read on
+  first hover or first open, never just because the card was drawn, and cached with failures in the
+  pasted-image cache. A tool result's key has the fourth part, so the two kinds never collide
+- **The text preview reads `[image]`.** Before, the image item was dumped as JSON: about 4000 characters
+  of base64, then the truncation marker. `flatten_tool_result` does this for the live card and the
+  restored one alike
+- **Live, the pointers follow the result, as `toolResultImages`.** `toolResult` goes out from the SDK's
+  message, before the CLI has written the reply entry, and a pointer needs that entry's uuid. So the
+  mirror's append observer announces them, as it does `userMessageImages`
+  ([../4-features/images.md](../4-features/images.md) § Engine Service Integration). Turn-scoped, and
+  each pointer names its `tool_use_id`. The panel keeps them in a map by id, and a card reads the map
+  when drawn, so it does not matter whether the card, its result or the pointers arrive first. A
+  subagent's tool results are announced too, since `history_image` searches the subagent transcripts
+- **Restored, the pointers are on the result.** `history_load` adds `image_refs` to a tool result that
+  had pictures, and only then. A text-only result has no such key, like a live one
+
+What it does not do:
+
+- **A client that reconnects mid-turn shows no pictures on that turn's cards** until the session is next
+  loaded from the transcript (a page reload or a resume). The in-flight blocks a reconnect replays come
+  from the turn translator, which never sees the reply entry's uuid. The live map is the panel's own and
+  does not survive a reload
+- **A subagent row's hover shows the pictures its calls wrote, not those they read**
+- **No enlargement beyond the lightbox**, and no opening a read picture in the image viewer. The viewer
+  reads files in the repository, and these pictures are transcript bytes
+- **Not yet driven against a live turn.** Checked in headless Chrome on 2026-12-13, on a Vite dev
+  server with the RPC faked: two restored `Read` cards for `/tmp/silk/top_small.png` and
+  `bot_small.png`. Each summary showed its 1800×1267 picture at 256×180, read once and from the cache
+  after that. It went on leaving and on pressing, and the open body drew the thumbnail. The live
+  `toolResultImages` path is covered by the suites only
 
 ### What Tool Cards Deliberately Do Not Do
 - No re-running a tool call from the transcript. The agent owns its tool loop; a UI that lets the user replay a call outside that loop produces state the agent does not know about
@@ -311,10 +364,12 @@ What it does not do:
   previewed". `Repo.get_file_base64` reads inside the root and nowhere else
   ([`repo/paths.py`](../../src/aic_dc/repo/paths.py)), the same limit the tool-card thumbnails accept.
   Lifting it would mean a new backend read of arbitrary absolute paths, reachable by collaboration
-  participants as well as the host, and was not done without that decision being made
-- **A repo-relative image path does not preview.** `image-test/red-circle.jpg` is a file mention, and
-  clicking it still opens the diff viewer, which refuses binary content. Previewing it on hover is a
-  small extension of the same delegation
+  participants as well as the host, and was not done without that decision being made. A `Read` card
+  for such a path does show its picture, because that one comes from the transcript (§ *Tool Result
+  Images*)
+- **A repo-relative image path does not preview.** `image-test/red-circle.jpg` is a file mention.
+  Clicking it opens the image viewer (2026-12-13), but hovering it shows nothing. Previewing it on
+  hover is a small extension of the same delegation
 - `~/…`, `file://…`, Windows paths, and paths containing whitespace, quotes, brackets or `&` are not
   matched
 - Tool-card bodies (a `Bash` result listing paths) and the history browser's previews are not marked

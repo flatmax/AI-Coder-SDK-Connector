@@ -1278,6 +1278,17 @@ export class AppShell extends JRPCClient {
     return true;
   }
 
+  toolResultImages(requestId, data) {
+    // Pointers to the pictures a tool answered with (a `Read` of an image, a
+    // screenshot). Like `userMessageImages`, they need the transcript entry
+    // the CLI writes after `toolResult` has gone out, so they follow on
+    // their own. Each names its `tool_use_id`, the card it belongs to.
+    window.dispatchEvent(new CustomEvent('tool-result-images', {
+      detail: { requestId, data },
+    }));
+    return true;
+  }
+
   /** A thinking block's partial content. Same chunk shape as streamChunk. */
   thinkingChunk(requestId, chunk) {
     window.dispatchEvent(new CustomEvent('thinking-chunk', {

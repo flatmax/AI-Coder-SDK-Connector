@@ -500,6 +500,83 @@ async def seed_image(service, session_id, *, source=None, tag="img"):
     return entry_uuid
 
 
+async def seed_read_of_an_image(service, session_id, *, subpath=None):
+    """A ``Read`` of a picture and its answer, the shape the CLI writes.
+
+    The image sits inside the ``tool_result``'s own content list, after
+    nothing — the CLI's ``Read`` answers with the picture alone. Returns
+    the reply entry's uuid. Measured off real transcripts on 2026-12-13.
+    """
+    key = {"project_key": service._session_project_key(), "session_id": session_id}
+    if subpath is not None:
+        key["subpath"] = subpath
+    reply_uuid = f"{session_id}-read-reply"
+    await service.session_store.append(
+        key,
+        [
+            {
+                "type": "user",
+                "uuid": f"{session_id}-ask",
+                "parentUuid": None,
+                "timestamp": "2026-08-16T00:00:10.000Z",
+                "sessionId": session_id,
+                "cwd": str(service._repo_root),
+                "message": {"role": "user", "content": "what is in the picture"},
+            },
+            {
+                "type": "assistant",
+                "uuid": f"{session_id}-read",
+                "parentUuid": f"{session_id}-ask",
+                "timestamp": "2026-08-16T00:00:11.000Z",
+                "sessionId": session_id,
+                "cwd": str(service._repo_root),
+                "message": {
+                    "id": f"msg_{session_id}_read",
+                    "role": "assistant",
+                    "model": "claude-opus-5",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "toolu_read",
+                            "name": "Read",
+                            "input": {"file_path": "/tmp/silk/top_small.png"},
+                        }
+                    ],
+                    "usage": {"input_tokens": 40, "output_tokens": 9},
+                },
+            },
+            {
+                "type": "user",
+                "uuid": reply_uuid,
+                "parentUuid": f"{session_id}-read",
+                "timestamp": "2026-08-16T00:00:12.000Z",
+                "sessionId": session_id,
+                "cwd": str(service._repo_root),
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "toolu_read",
+                            "content": [
+                                {
+                                    "type": "image",
+                                    "source": {
+                                        "type": "base64",
+                                        "media_type": "image/png",
+                                        "data": "cGl4",
+                                    },
+                                }
+                            ],
+                        }
+                    ],
+                },
+            },
+        ],
+    )
+    return reply_uuid
+
+
 async def seed_subagent(
     service,
     session_id,
@@ -1564,6 +1641,80 @@ class TestUserMessageImages:
         assert await mirroring.session_store.load(
             {"project_key": mirroring._session_project_key(), "session_id": "sess-1"}
         )
+
+
+class TestToolResultImages:
+    """Pictures a tool answered with, pointed at once the CLI has written them.
+
+    ``toolResult`` goes out from the SDK's message, before the reply entry
+    exists, so like a pasted image the pointer follows as its own event
+    (``specs5/5-webapp/chat.md`` § Tool Result Images).
+    """
+
+    @pytest.fixture
+    def mirroring(self, service):
+        service.session.active_request_id = REQUEST_ID
+        return service
+
+    async def test_a_read_of_a_picture_is_pointed_at(self, mirroring, events):
+        reply_uuid = await seed_read_of_an_image(mirroring, "sess-1")
+        await finish_turns(mirroring)
+
+        name, request_id, payload = events.call_of("toolResultImages")
+        assert name == "toolResultImages"
+        assert request_id == REQUEST_ID
+        assert payload["image_refs"] == [
+            {
+                "session_id": "sess-1",
+                "entry_uuid": reply_uuid,
+                "block": 0,
+                "item": 0,
+                "media_type": "image/png",
+                "tool_use_id": "toolu_read",
+            }
+        ]
+
+    async def test_no_bytes_travel_with_the_pointer(self, mirroring, events):
+        await seed_read_of_an_image(mirroring, "sess-1")
+        await finish_turns(mirroring)
+        assert "cGl4" not in str(events.payload_of("toolResultImages"))
+
+    async def test_it_is_not_announced_as_a_paste(self, mirroring, events):
+        await seed_read_of_an_image(mirroring, "sess-1")
+        await finish_turns(mirroring)
+        assert "userMessageImages" not in events.names()
+
+    async def test_a_subagents_tool_result_is_pointed_at(self, mirroring, events):
+        """Its card is on screen like any other, and `history_image` searches
+        the subagent transcripts, so the parent session's id resolves it."""
+        await seed_read_of_an_image(
+            mirroring, "sess-1", subpath="subagents/agent-a1"
+        )
+        await finish_turns(mirroring)
+        refs = events.payload_of("toolResultImages")["image_refs"]
+        assert [(r["session_id"], r["tool_use_id"]) for r in refs] == [
+            ("sess-1", "toolu_read")
+        ]
+
+    async def test_a_transcript_the_lookup_never_searches_says_nothing(
+        self, mirroring, events
+    ):
+        """A pointer `history_image` cannot resolve is worse than none."""
+        await seed_read_of_an_image(mirroring, "sess-1", subpath="elsewhere/x")
+        await finish_turns(mirroring)
+        assert "toolResultImages" not in events.names()
+
+    async def test_nothing_is_announced_outside_a_turn(self, service, events):
+        service.session.active_request_id = None
+        await seed_read_of_an_image(service, "sess-1")
+        await finish_turns(service)
+        assert "toolResultImages" not in events.names()
+
+    async def test_a_text_only_result_says_nothing(self, mirroring, events):
+        await seed_transcript(mirroring, "sess-1")
+        await finish_turns(mirroring)
+        assert "toolResultImages" not in events.names()
+
 
 
 # ---------------------------------------------------------------------------
@@ -3792,6 +3943,44 @@ class TestImagesAreFetchedOneAtATime:
             pointer["session_id"], pointer["entry_uuid"], pointer["block"]
         )
         assert answer == {"data_uri": "data:image/png;base64,aGk="}
+
+    async def test_a_tool_cards_pointer_resolves_to_the_bytes(
+        self, wired, session_id
+    ):
+        """The Read card's round trip: its result names the picture by
+        pointer, and the pointer's `item` reaches inside the result."""
+        await seed_read_of_an_image(wired, session_id)
+        messages = await wired.history_load(session_id)
+        card = next(
+            block
+            for m in messages
+            for block in m.get("blocks") or []
+            if block.get("kind") == "tool"
+        )
+        pointer = card["result"]["image_refs"][0]
+        assert pointer["tool_use_id"] == "toolu_read"
+        assert card["result"]["preview"] == "[image]"
+        answer = await wired.history_image(
+            pointer["session_id"],
+            pointer["entry_uuid"],
+            pointer["block"],
+            pointer["item"],
+        )
+        assert answer == {"data_uri": "data:image/png;base64,cGl4"}
+
+    async def test_an_item_past_the_end_of_a_result_is_an_error(
+        self, wired, session_id
+    ):
+        uuid = await seed_read_of_an_image(wired, session_id)
+        answer = await wired.history_image(session_id, uuid, 0, 3)
+        assert answer["error"] == "That tool result no longer has that image"
+
+    async def test_an_item_into_a_block_that_is_not_a_result_is_an_error(
+        self, wired, session_id
+    ):
+        uuid = await seed_image(wired, session_id)
+        answer = await wired.history_image(session_id, uuid, 1, 0)
+        assert answer["error"] == "That tool result no longer has that image"
 
     async def test_a_url_source_is_handed_back_as_the_url(self, wired, session_id):
         uuid = await seed_image(

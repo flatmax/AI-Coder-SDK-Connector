@@ -55,6 +55,11 @@ turn, and the entry the engine writes is what lets us render it again a week lat
   event by construction — only a passively-received message carries a request ID to match, so the sender
   never attaches pointers to the bytes it already has. A prompt without images announces nothing, which
   is the overwhelmingly common case.
+- **Images a tool answered with travel the same way, as `toolResultImages`** (2026-12-13). The same
+  observer reads them out of tool-reply entries (`history.tool_result_image_refs`), from the main
+  transcript and from subagent ones, and each pointer names the `tool_use_id` of its card. Unlike a
+  paste, every client needs these, the one that sent the prompt included: no browser holds a tool's
+  answer as bytes ([../5-webapp/chat.md](../5-webapp/chat.md) § Tool Result Images).
 
 ## Session Loading and Resume
 

@@ -64,6 +64,7 @@ export const GATED_EVENTS = Object.freeze([
   'engineChanged',
   'toolUse',
   'toolResult',
+  'toolResultImages',
   'thinkingChunk',
   'sessionStarted',
   'subagentEvent',

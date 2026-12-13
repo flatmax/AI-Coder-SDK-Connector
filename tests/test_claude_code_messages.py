@@ -1304,6 +1304,34 @@ class TestToolCards:
         )
         assert events[0].payload["preview"] == "line one"
 
+    def test_an_image_in_a_result_is_a_placeholder_not_base64(self, translator):
+        """A `Read` of a picture answers with the picture. Dumped as JSON it
+        was a wall of base64 cut off at the preview limit; the card gets the
+        picture by pointer instead."""
+        self._use(translator)
+        image = {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": "Q" * 9000},
+        }
+        events = translator.translate(
+            UserMessage(
+                content=[
+                    ToolResultBlock(
+                        tool_use_id="toolu_1",
+                        content=[
+                            {"type": "text", "text": "Screenshot taken"},
+                            image,
+                            {"type": "text", "text": "done"},
+                        ],
+                    )
+                ]
+            )
+        )
+        payload = events[0].payload
+        assert payload["preview"] == "Screenshot taken\n[image]\ndone"
+        assert payload["truncated"] is False
+        assert "Q" * 20 not in repr(payload)
+
     def test_replayed_block_list_carries_the_card(self, translator):
         """A client reconnecting after the result must not see "pending"."""
         self._use(translator)

@@ -2899,6 +2899,22 @@ export const STYLES = css`
     width: 160px;
     height: 160px;
   }
+  /* The pictures a tool answered with (a Read of an image, a
+   * screenshot), in the card's open body under its result text. The
+   * body has its own background, so the strip's is not repeated. */
+  .tool-result-images {
+    background: transparent;
+  }
+  /* A card whose tool answered with a picture previews it while its
+   * summary is hovered. Marked the way an image path in a message is. */
+  .tool-summary.has-image-peek {
+    text-decoration: underline dotted;
+    text-underline-offset: 2px;
+    cursor: zoom-in;
+  }
+  .tool-summary.has-image-peek:hover {
+    text-decoration-style: solid;
+  }
   /* The pictures a subagent wrote, shown while its row is hovered
    * (showImagePeek in tool-images.js). Placed in .messages-wrapper with
    * offsets the script measures, so it is never clipped by the row or

@@ -883,6 +883,87 @@ describe('ChatPanel late image pointers', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Pictures a tool answered with
+// ---------------------------------------------------------------------------
+//
+// A `Read` of an image answers with the picture. Its pointer needs the reply
+// entry, which the CLI writes after the SDK has handed over the result, so it
+// arrives as `tool-result-images`, keyed by `tool_use_id`, in either order
+// with the card's `tool-result` (specs5/5-webapp/chat.md § Tool Result Images).
+
+describe('ChatPanel tool result images', () => {
+  const REF = {
+    session_id: 's1',
+    entry_uuid: 'u-reply',
+    block: 0,
+    item: 0,
+    media_type: 'image/png',
+    tool_use_id: 'toolu_read',
+  };
+
+  async function liveRead(panel) {
+    const started = vi.fn().mockResolvedValue({ status: 'started' });
+    publishFakeRpc({ 'ClaudeCodeService.chat_streaming': started });
+    await settle(panel);
+    panel._input = 'what is in the picture';
+    await panel._send();
+    const requestId = started.mock.calls[0][0];
+    pushEvent('tool-use', {
+      requestId,
+      data: {
+        tool_use_id: 'toolu_read',
+        name: 'Read',
+        input: { file_path: '/tmp/silk/top_small.png' },
+      },
+    });
+    await settle(panel);
+    return requestId;
+  }
+
+  function result(requestId) {
+    pushEvent('tool-result', {
+      requestId,
+      data: { tool_use_id: 'toolu_read', status: 'ok', preview: '[image]' },
+    });
+  }
+
+  function images(requestId) {
+    pushEvent('tool-result-images', { requestId, data: { image_refs: [REF] } });
+  }
+
+  const summary = (panel) => panel.shadowRoot.querySelector('.tool-card .tool-summary');
+
+  it('marks the card for a hover preview once its pointers arrive', async () => {
+    const p = mountPanel();
+    const requestId = await liveRead(p);
+    result(requestId);
+    await settle(p);
+    expect(summary(p).classList.contains('has-image-peek')).toBe(false);
+    images(requestId);
+    await settle(p);
+    expect(summary(p).classList.contains('has-image-peek')).toBe(true);
+  });
+
+  it('does not care which of result and pointers came first', async () => {
+    const p = mountPanel();
+    const requestId = await liveRead(p);
+    images(requestId);
+    result(requestId);
+    await settle(p);
+    expect(summary(p).classList.contains('has-image-peek')).toBe(true);
+    expect(p._toolResultImageRefs.get('toolu_read')).toEqual([REF]);
+  });
+
+  it('stops listening when the panel is removed', async () => {
+    const p = mountPanel();
+    await settle(p);
+    p.remove();
+    images('r');
+    expect(p._toolResultImageRefs).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Compaction events — the retired native-engine stages
 // ---------------------------------------------------------------------------
 //

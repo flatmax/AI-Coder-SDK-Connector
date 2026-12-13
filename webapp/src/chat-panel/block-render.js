@@ -44,8 +44,11 @@ import { fillComposer } from './helpers.js';
 import {
   blockImagePaths,
   hideImagePeek,
+  refImageItems,
   renderToolImages,
+  renderToolResultImages,
   showImagePeek,
+  toolResultImageRefs,
 } from './tool-images.js';
 
 // ---------------------------------------------------------------
@@ -932,6 +935,11 @@ export function renderToolCard(panel, block) {
   // a card with no `invoked_at`, which is every card written before the
   // field existed, would otherwise carry an empty row.
   const timeChip = renderToolTime(panel, status, card);
+  // The pictures the tool answered with, if any: a `Read` of an image, a
+  // screenshot. The summary previews them on hover, so a closed card shows
+  // what the agent was looking at (§ Tool Result Images).
+  const pictures = refImageItems(toolResultImageRefs(panel, block), toolImageLabel(card));
+  const peek = pictures.length > 0;
 
   return html`
     <div
@@ -986,10 +994,16 @@ export function renderToolCard(panel, block) {
               >`
             : nothing}
         </span>
-        <span class="tool-summary">${toolInputSummary(card.input)}</span>
+        <span
+          class=${peek ? 'tool-summary has-image-peek' : 'tool-summary'}
+          @mouseenter=${peek ? (e) => showImagePeek(panel, pictures, e.currentTarget) : null}
+          @mouseleave=${peek ? () => hideImagePeek(panel) : null}
+          @mousedown=${peek ? () => hideImagePeek(panel) : null}
+          @wheel=${peek ? { handleEvent: () => hideImagePeek(panel), passive: true } : null}
+        >${toolInputSummary(card.input)}</span>
       </button>
       ${expanded
-        ? renderToolBody(panel, block, status, card, result, segments)
+        ? renderToolBody(panel, block, status, card, result, segments, pictures)
         : nothing}
       ${files.length || duration
         ? html`
@@ -1083,7 +1097,7 @@ function renderInterruptedNote(panel, card) {
  * ran, so its input is a proposal rather than a record, and the reason the
  * user gave is the thing worth reading — the agent saw it too and acted on it.
  */
-function renderToolBody(panel, block, status, card, result, segments) {
+function renderToolBody(panel, block, status, card, result, segments, pictures = []) {
   if (block.denial) {
     const machine = MACHINE_DENIAL_LABELS[block.denial.action];
     return html`
@@ -1107,8 +1121,19 @@ function renderToolBody(panel, block, status, card, result, segments) {
         ? segments.map((segment) => html`${unsafeHTML(renderEditBody(segment))}`)
         : renderToolInput(card)}
       ${result ? renderToolResult(result) : nothing}
+      ${renderToolResultImages(panel, pictures)}
     </div>
   `;
+}
+
+/**
+ * What to call a picture a tool answered with: the path a `Read` was
+ * given, shortened like every path on a card, or else the tool's name.
+ */
+export function toolImageLabel(card) {
+  const path = card?.input?.file_path;
+  if (typeof path === 'string' && path) return toRepoPath(path);
+  return toolLabel(card) || 'Tool result';
 }
 
 function renderToolInput(card) {

@@ -188,6 +188,14 @@ Rendering happens at read time, not write time:
   base64, so a loaded session that inlined them would send megabytes to every client on every open and
   again on every reconnect. A pointer names the session, the entry uuid and the block index, and
   `history_image` resolves one when the user actually looks at it.
+- **So are the images a tool answered with** (2026-12-13). A `Read` of a picture, or a screenshot,
+  puts the image inside the `tool_result` block's own content list. The card's result gets
+  `image_refs`, only when there are some, and each pointer carries two more fields: `item`, the image's
+  index inside the result, and `tool_use_id`. `history_image(session_id, entry_uuid, block, item)`
+  reaches inside the result when `item` is given. `history.tool_result_image_refs` is the one owner of
+  that shape, for the restored card and for the live `toolResultImages` alike. The text preview reads
+  `[image]` for each one rather than the base64 cut off at the preview limit
+  ([../5-webapp/chat.md](../5-webapp/chat.md) § Tool Result Images).
 
 A line that fails to parse is skipped with a warning: a partial write from a crash must not make a
 session unreadable. This applies to all three files.

@@ -631,7 +631,7 @@ maps to a real field, so a key cannot again be serialised out of nothing.
 ## C. Found while working — correctness and honesty
 
 **Every item in this section was closed** as of 2026-08-28 — built, fixed, or decided — **and § C12
-reopened and closed it again inside one day on 2026-09-11, as § C13 did on 2026-09-23 and § C14 on 2026-10-14.** **§ C15 reopened it on 2026-12-13 and is open.** The closed entries stay because each one holds the reasoning for a change,
+reopened and closed it again inside one day on 2026-09-11, as § C13 did on 2026-09-23 and § C14 on 2026-10-14.** **§ C15 reopened it on 2026-12-13 and is open, as is § C16 from the same day.** The closed entries stay because each one holds the reasoning for a change,
 and because two of them are the record of an item being blocked by its own framing rather than by any
 work: § C3 on a per-tool table that did not need to exist, § C4 on a three-way display choice the app had
 already made.
@@ -1121,6 +1121,21 @@ which made clicking an image row work and left these two as they were. Both are 
   (markitdown) is no use for a picture. A raster row wants its own sentence, and clicking now opens
   it, so it can use the ordinary gesture list. Whether `agy`'s read takes an image is unmeasured. Do
   not claim it does for that engine without checking
+
+**C16 — A tool card's pictures are missing in three places.** *Open. Found 2026-12-13 while building
+§ Tool Result Images ([`5-webapp/chat.md`](5-webapp/chat.md#tool-result-images)), which previews the
+pictures a `Read` or a screenshot answered with on the card's summary.*
+
+- **A mid-turn reconnect loses them for that turn.** The pointers live in the panel's map, filled by
+  `toolResultImages`, and the blocks a reconnect replays come from the turn translator, which never
+  sees the reply entry's uuid. They come back the next time the session is loaded from the transcript.
+  The fix is to put the pointers on the replayed blocks, from the mirror, when the reply has been
+  written
+- **A subagent row's hover shows only the pictures its calls wrote.** Pictures it read are in its
+  transcript and already announced live. `subagent-activity` does not collect them
+- **agy cards have none.** `history_image` takes `item` on both engines. agy's history neither builds
+  `image_refs` nor announces `toolResultImages`, and whether its transcript keeps a read picture's
+  bytes has not been checked
 
 ---
 

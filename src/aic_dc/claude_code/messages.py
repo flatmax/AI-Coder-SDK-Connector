@@ -1475,22 +1475,34 @@ def flatten_tool_result(content: Any) -> str:
     Public because history rendering flattens the same shape read back off
     disk. Two implementations of this would show a user a different preview
     for a live result and for the same result reopened tomorrow.
+
+    An image becomes ``[image]``, not its JSON. Dumped, a ``Read`` of a
+    picture was a wall of base64 cut off at the preview limit, which shows
+    nobody anything. The picture itself reaches the card by pointer
+    (``history.tool_result_image_refs``).
     """
     if content is None:
         return ""
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        parts = []
-        for item in content:
-            if isinstance(item, dict):
-                parts.append(item.get("text") or json.dumps(item, default=str))
-            else:
-                parts.append(str(item))
-        return "\n".join(parts)
+        return "\n".join(_flatten_part(item) for item in content)
     if isinstance(content, dict):
-        return content.get("text") or json.dumps(content, default=str)
+        return _flatten_part(content)
     return str(content)
+
+
+def _flatten_part(item: Any) -> str:
+    """One item of a tool result's content, as preview text."""
+    if not isinstance(item, dict):
+        return str(item)
+    if item.get("type") == "image":
+        return IMAGE_PLACEHOLDER
+    return item.get("text") or json.dumps(item, default=str)
+
+
+IMAGE_PLACEHOLDER = "[image]"
+"""What an image in a tool result reads as in the card's text preview."""
 
 
 def files_written_by(tool_name: str, tool_input: dict[str, Any] | None) -> list[str]:
