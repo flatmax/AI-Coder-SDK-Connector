@@ -144,7 +144,9 @@ So the session keeps an **owner registry** and routes each message before transl
 - **A `UserMessage` of tool results** routes on its result blocks' ids.
 - **Main speech** — `init`, assistant and user messages with no parent, stream events — goes to
   whoever holds main. A new turn takes main at `query()`. Between turns, main's next unprompted
-  reply goes to the turn whose task notification woke it; failing that, to the last turn.
+  reply goes to the turn whose task notification woke it; failing that, to the last turn, as long as
+  that turn is still following background work. If that turn has retired, the reply is a **wake
+  turn** (§ below).
 - **A result always closes main.** The first result a turn receives is its own footer; every later
   one carries `continuation`.
 
@@ -158,6 +160,49 @@ than assumed:
   and at every main result.
 - A prompt sent while main is mid-way through a wake-up reply is merged into that reply by the CLI.
   The reply's result goes to the newer turn, which holds main.
+
+#### A wake-up with no turn waiting is a turn of its own
+
+Not everything that wakes main is a subagent. Three cases come after the turn that armed them has
+retired, because none of them is a deferring task:
+
+- a `Monitor` event;
+- a `run_in_background` Bash command finishing;
+- a monitor expiring.
+
+Measured with `scripts/probe_monitor_wake.py` (CLI 2.1.325):
+
+- A Monitor is `local_bash`, and its event arrives as a fresh `init`, then the reply and a result. No
+  notification comes first.
+- A background command's reply is preceded by a `TaskNotificationMessage` whose `summary` is the
+  CLI's sentence for it.
+
+Routed to the retired turn, that reply went to a request every browser had torn down. All of it was
+dropped: tool calls, edits, a question for the user. It showed only on reload
+([`../known-issues.md`](../known-issues.md)).
+
+So when main speaks unprompted and the turn it last spoke for has retired, `_open_wake_turn`:
+
+1. mints a `wake-…` request id;
+2. anchors the cost ledger there;
+3. builds the turn's emitter from the `turn_emitter` the service passed in;
+4. emits `wakeTurnStarted` ahead of the reply's first event. Its `summary` is the notification's
+   when one came while main was idle, and `null` for a Monitor event, since nothing names it.
+
+The browser notes the wake-up and adopts the request as it adopts a peer's turn. From then on it is
+a turn like any other:
+
+- **Results.** Its first result is its footer, flagged `wake`, and the service runs `_run_turn`'s
+  housekeeping on it.
+- **Stop.** Stop reaches it.
+- **Dialogs.** Permission requests are attributed to it.
+- **Reconnects.** `active_streams()` lists it.
+- **Background work.** A subagent it spawns makes it a background turn.
+
+Two exits are its own. **A prompt that arrives mid-reply** is folded into the reply by the CLI, so
+`_take_main` closes the wake turn with what it drew, unpriced, and the newer turn takes the rest. **The
+drain stopping** — the stream ending, a failure, a disconnect, Stop's watchdog expiring — closes it
+with an error footer. The drain was its only reader.
 
 A turn whose results are all in and whose tasks are done is **retired**: its keys become
 tombstones, and a late message carrying one is dropped and logged rather than re-routed to whoever

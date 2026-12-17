@@ -75,6 +75,7 @@ import {
   onToolUse,
   onTurnUsage,
   onUserMessage,
+  onWakeTurnStarted,
   resumeStreamBlocks,
   startStreamTimerTick,
   stopStreamTimerTick,
@@ -101,6 +102,7 @@ export function bindEventHandlers(panel) {
   panel._onStreamComplete = (e) => onStreamComplete(panel, e);
   panel._onUserMessage = (e) => onUserMessage(panel, e);
   panel._onUserMessageImages = (e) => onUserMessageImages(panel, e);
+  panel._onWakeTurnStarted = (e) => onWakeTurnStarted(panel, e);
   // Claude Code engine channels. Every one is a distinct window event
   // because the engine reports them as distinct pushes; folding them into
   // one "engine-event" channel with a discriminator would only move the
@@ -343,6 +345,7 @@ export function attachEventListeners(panel) {
   window.addEventListener('stream-complete', panel._onStreamComplete);
   window.addEventListener('user-message', panel._onUserMessage);
   window.addEventListener('user-message-images', panel._onUserMessageImages);
+  window.addEventListener('wake-turn-started', panel._onWakeTurnStarted);
   // Claude Code engine channels (see the block comment above).
   window.addEventListener('thinking-chunk', panel._onThinkingChunk);
   window.addEventListener('tool-use', panel._onToolUse);
@@ -430,6 +433,7 @@ export function detachEventListeners(panel) {
   window.removeEventListener('stream-complete', panel._onStreamComplete);
   window.removeEventListener('user-message', panel._onUserMessage);
   window.removeEventListener('user-message-images', panel._onUserMessageImages);
+  window.removeEventListener('wake-turn-started', panel._onWakeTurnStarted);
   window.removeEventListener('thinking-chunk', panel._onThinkingChunk);
   window.removeEventListener('tool-use', panel._onToolUse);
   window.removeEventListener('tool-result', panel._onToolResult);

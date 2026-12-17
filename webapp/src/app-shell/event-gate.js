@@ -42,6 +42,7 @@ export const GATED_EVENTS = Object.freeze([
   'filesModified',
   'userMessage',
   'userMessageImages',
+  'wakeTurnStarted',
   'commitResult',
   'modeChanged',
   'sessionChanged',

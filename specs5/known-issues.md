@@ -315,3 +315,100 @@ panel's note says "Stored in this browser only". The reason for keeping it out o
 a collaborator's accent is not the host's. A cookie is the smallest candidate, since cookies on
 `localhost` are not separated by port; nothing has been tried. Every other `localStorage` key in the
 webapp has the same scope, and none of them has been checked for whether that matters.
+
+---
+
+**Main's reply to a `Monitor` event, or to any other wake-up that comes after a turn has finished, is
+never drawn live.** Found 2026-12-17 by reading the code, after the user asked why they had never
+seen a Monitor event reach the UI. ✅ *Fixed the same day, under unit tests only — see* **What
+changed** *at the end. Left in the inbox until a restarted server shows a Monitor reply streaming
+live, which nothing here has watched yet.*
+
+**Observed.** RAMPlatter session `e816976c`, 2026-12-17 09:20–09:40Z, with no user prompt in that time.
+The CLI woke main four times while the app was idle:
+
+- 09:23:26: monitor `b9o8mkptw` event. Reply: "Count-exactness passes…".
+- 09:24:09: monitor `bn48pd0w2` expiry notice. One-line reply.
+- 09:25:14: `run_in_background` Bash `b8mg3q6x2` exit. Reply: **9 tool calls over 1m 22s**, including
+  `sed -i` edits to `specs/NOTES.md` and `FPGA/README.md`, ending in a question asking the user to
+  approve a design amendment.
+- 09:40:18: expiry notice for `b9o8mkptw`.
+
+The user saw none of it live. After a browser refresh, all four appear in order, each as a SYSTEM
+note ("Monitor event: …", "Background command … completed (exit code 0)") followed by an ASSISTANT
+message with its own footer. Checked in the refreshed page through Chrome DevTools. So the
+background-Bash case below is confirmed as well, and so is the worst version of the gap: file edits and
+a question that waits on the user, all invisible until a reload.
+
+**The CLI side works.** RAMPlatter session `e816976c`, 08:57:30Z: Monitor `bn48pd0w2` fired, the CLI
+queued `<task-notification>…<summary>Monitor event: "pacer reruns…"</summary><event>run 1:0:0 rc 0: 1
+PASS, 0 errors</event>`, wrote it as a `user` entry with `origin: {kind: "task-notification", producer:
+"session-task"}`, and main replied six seconds later with a Bash call and "Run 1 (full) passes…". The
+user's next message, at 09:01, was "continue". That fits the reply never having been shown, but does not
+prove it.
+
+**The app drops it in the browser.** The chain:
+
+1. A Monitor (like a backgrounded Bash, and with the same `b…` task-id prefix) is not a
+   `DEFERRING_TASK_TYPES` task, so `ActiveTurn.note_task_flight` never adds it to `tasks_in_flight`.
+   (`_is_not_a_subagent` also drops its `Task*` messages if it arrives as `local_bash`. Its actual
+   `task_type` has not been captured.) The turn's result therefore carries `background_tasks: []`, and
+   `EngineSession._complete` retires the turn.
+2. In the browser, `onStreamComplete` with an empty `background_tasks` calls `resetTurnBlocks` and sets
+   `currentRequestId = null`. The turn is not parked either: `parkBackgroundTurn` only runs on the next
+   send, and only for a tab that still has a `currentRequestId`.
+3. The event fires and the CLI wakes main. The drain (`_drain_background`) reads the reply, and
+   `_route` gives main's unkeyed speech to `self._main`, which `_retire` leaves pointing at the
+   retired turn. The events go out under the **old request id**, followed by a `streamComplete` with
+   `continuation: true, background_finished: true`.
+4. Every live handler in `chat-panel/streaming.js` starts with `liveOwner(panel, requestId)`. No tab
+   owns that id and no parked turn holds it, so every chunk and tool event is dropped.
+   `settleBackgroundTurn` finds nothing for the continuation result and returns.
+
+The work happens (tools run, files change, the cost is spent), but nothing appears until a reload.
+On reload, `history._task_notification_card` draws the wake-up as a system note and the reply after it.
+An event that fires **while a turn is streaming** does show up, because the CLI folds it into that turn.
+
+**The same gap, confirmed above:** a `run_in_background` Bash command that finishes after the turn has
+settled. Monitor expiry notices are wake-ups too. The design in `specs5/3-engine/session.md` § *A result message ends a turn* and in
+`noteFollowUp` only ever pictured background *subagents*, which keep the turn alive through
+`background_tasks`. No spec mentions `Monitor`.
+
+**The stream, measured.** `scripts/probe_monitor_wake.py` drives the bundled CLI (2.1.325) with the
+app's streaming options and prints what arrives between turns. A Monitor is `task_type: local_bash`. Its
+event wakes main as a fresh `init`, a `requesting` status, the reply and a result, with **no** task
+notification and nothing naming the monitor. A backgrounded Bash command is announced first: a
+`TaskNotificationMessage` whose `summary` is the CLI's own sentence (`Background command "…" completed
+(exit code 0)`). The WebSocket frames were not captured; with the routing above, nothing else could
+have happened to them.
+
+**What changed.** Main's reply to a wake-up that nobody's turn is waiting on is now a turn of its own
+(`EngineSession._open_wake_turn`). When main speaks unprompted and the turn it last spoke for has
+retired, the session:
+
+- mints a `wake-…` request id;
+- starts the cost anchor there;
+- broadcasts `wakeTurnStarted` ahead of the reply's first event. It carries the notification's
+  `summary` when there was one, and `null` for a Monitor.
+
+The browser (`onWakeTurnStarted`) adds a `🤖` system note, then adopts the request into `main` the way
+it adopts a peer's turn. So the live view has the shape a reload shows. A turn still following a
+background subagent keeps its follow-ups as before.
+
+The edges:
+
+- **Stop** reaches the wake turn.
+- **Dialogs** raised during it are attributed to it.
+- **A reconnect** replays it from `active_streams()`.
+- **A prompt or peer turn mid-reply** closes it with what it drew. The CLI folds the prompt into
+  that reply.
+- **A stream that ends, a disconnect, or an expired Stop watchdog** closes it with an error footer, so
+  no spinner is left.
+- **The service** runs the permission sweep and `postResponseComplete` at its first result, as
+  `_run_turn` does for a user turn.
+
+Tests: `TestWakeTurns` (session), `TestWakeTurnHousekeeping` (service) and
+`chat-panel/wake-turn.test.js`.
+
+One behaviour is new and deliberate: while main answers a wake-up, the composer is held like any running
+turn, and Stop ends the reply.

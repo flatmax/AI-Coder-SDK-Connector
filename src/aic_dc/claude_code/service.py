@@ -514,6 +514,9 @@ class ClaudeCodeService:
             hooks=hooks,
             mcp_servers=mcp_servers,
             session_store=self.session_store,
+            # For main's reply to a wake-up with no turn waiting on it, which
+            # the session gives a request id of its own and nothing here sent.
+            turn_emitter=self._emitter,
         )
         # When a run of failed mirror appends stops being bad luck. Handed
         # over as a callable, not a number, so an edited `app.json` takes on
@@ -3661,7 +3664,32 @@ class ClaudeCodeService:
             # be there when it does.
             if isinstance(event.payload, dict):
                 self._turn_footers[request_id] = event.payload
+            await self._post_response_for_wake(event.payload, request_id)
             await self._post_response_for_background(event.payload, request_id)
+
+    async def _post_response_for_wake(self, payload: Any, request_id: str) -> None:
+        """Do for a wake turn what ``_run_turn``'s ``finally`` does for a user's.
+
+        Main answering a wake-up with nobody's turn waiting gets a turn the
+        session started itself (``session.py`` § ``_open_wake_turn``), so no
+        ``_run_turn`` is there to sweep the dialogs it left open or to refresh
+        the Context tab and file tree after the files it may have edited. Its
+        first result is the cue; any later one is a continuation, which
+        :meth:`_post_response_for_background` already handles.
+        """
+        if (
+            not isinstance(payload, dict)
+            or not payload.get("wake")
+            or payload.get("continuation")
+        ):
+            return
+        try:
+            await self.permissions.cancel_for_turn(request_id, spare_subagents=True)
+        except Exception:
+            logger.exception(
+                "Could not sweep pending permissions for wake turn %s", request_id
+            )
+        await self._post_response(request_id)
 
     async def _post_response_for_background(
         self, payload: Any, request_id: str

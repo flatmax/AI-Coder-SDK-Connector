@@ -1068,11 +1068,14 @@ def _task_notification_card(
     ``<result>`` is the subagent's own answer, which the assistant's next turn
     restates and the subagent's transcript holds in full.
 
-    Live, no row appears here at all: the wake-up happens inside the turn the
+    Live, a subagent's wake-up draws no row: it happens inside the turn the
     browser has already settled, and the answer arrives as a continuation of
     it (``specs5/3-engine/session.md`` § *A result message ends a turn*). The
     replay shows the seam because the transcript records one — this is where
-    the turn on disk actually breaks.
+    the turn on disk actually breaks. A wake-up with no turn waiting on it —
+    a ``Monitor`` event, a background command finishing — is the exception:
+    the browser draws its own ``🤖`` note for it live (``onWakeTurnStarted``),
+    because main's reply to it is a turn of its own.
     """
     origin = entry.get("origin")
     if not isinstance(origin, dict) or origin.get("kind") != "task-notification":

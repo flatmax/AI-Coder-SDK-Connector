@@ -1879,6 +1879,69 @@ class TestEventDispatch:
         assert len(svc.session.turns) == 1
 
 
+class TestWakeTurnHousekeeping:
+    """A turn the session started for main's reply to a wake-up.
+
+    Nothing calls ``_run_turn`` for one — main answered a ``Monitor`` event or
+    a finished background command with nobody's turn waiting — so its result
+    is the only cue the service gets to do what ``_run_turn``'s ``finally``
+    does for a user turn (``session.py`` § ``_open_wake_turn``).
+    """
+
+    WAKE_ID = "wake-0123456789ab"
+
+    async def wake_footer(self, service, **extra):
+        emit = service._emitter(self.WAKE_ID)
+        await emit(Event("streamComplete", {"response": "got it", "wake": True, **extra}))
+
+    def test_the_session_can_start_a_turn_of_its_own(self, tmp_path, events):
+        """Wired at construction, which the fake session replaces — so this
+        builds a service and keeps the real one."""
+        svc = ClaudeCodeService(
+            FakeConfig(tmp_path), event_callback=events, engine_config=EngineConfig()
+        )
+        emit = svc.session._turn_emitter(self.WAKE_ID)
+        asyncio.run(emit(Event("wakeTurnStarted", {"summary": None})))
+        assert events.calls == [("wakeTurnStarted", self.WAKE_ID, {"summary": None})]
+
+    async def test_its_result_runs_the_post_turn_housekeeping(self, service, events):
+        await self.wake_footer(service)
+        assert events.names().count("postResponseComplete") == 1
+        assert events.call_of("postResponseComplete")[1] == self.WAKE_ID
+
+    async def test_a_later_result_for_it_does_not_repeat_it(self, service, events):
+        """A wake turn that spawned a subagent goes on like any turn that
+        did; only the result that ends the background run repeats it."""
+        await self.wake_footer(
+            service, continuation=True, background_finished=False
+        )
+        assert "postResponseComplete" not in events.names()
+
+    async def test_its_result_sweeps_a_dialog_it_left_open(self, service):
+        service.session.active_request_id = self.WAKE_ID
+        gate = asyncio.create_task(
+            service.permissions.can_use_tool(
+                "Bash", {"command": "ls"}, FakePermissionContext()
+            )
+        )
+        for _ in range(500):
+            if service.permissions.pending():
+                break
+            await asyncio.sleep(0.002)
+
+        service.session.active_request_id = None
+        await self.wake_footer(service)
+
+        result = await asyncio.wait_for(gate, timeout=1)
+        assert type(result).__name__ == "PermissionResultDeny"
+        assert service.permissions.pending() == []
+
+    async def test_a_user_turns_result_is_not_mistaken_for_one(self, service, events):
+        """Its housekeeping already runs when `run_turn` returns."""
+        await send(service)
+        assert events.names().count("postResponseComplete") == 1
+
+
 # ---------------------------------------------------------------------------
 # Cancellation
 # ---------------------------------------------------------------------------

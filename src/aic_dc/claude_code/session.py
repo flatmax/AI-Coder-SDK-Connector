@@ -36,6 +36,7 @@ import asyncio
 import contextlib
 import logging
 import time
+import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -185,6 +186,12 @@ class ActiveTurn:
     # result read after a newer turn took the pricing anchor — see
     # `EngineSession._price_for`.
     priced: dict[str, Any] | None = None
+    # A turn nobody sent: main answering a wake-up after every turn had
+    # settled — see `EngineSession._open_wake_turn`.
+    wake: bool = False
+    # Routed to no longer. Main can still name a retired turn as the one it
+    # last spoke for, and a reply it starts then has no turn to answer.
+    retired: bool = False
 
     def accrue(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         """Sum the engine's per-result counters over the whole turn.
@@ -336,6 +343,11 @@ class EngineSession:
     can_use_tool, hooks, mcp_servers, session_store:
         Collaborators landing in later conversion phases. Omitted while
         ``None``, so the engine runs without them.
+    turn_emitter:
+        Where a turn's events go, given its request id — for the turns no
+        browser sent, which therefore arrive with no ``emit`` of their own.
+        Without it main's reply to a wake-up is routed to the turn it last
+        spoke for, as it was before wake turns existed.
     clock:
         ISO-timestamp source, injectable for tests.
     """
@@ -349,6 +361,7 @@ class EngineSession:
         hooks: Any = None,
         mcp_servers: Any = None,
         session_store: Any = None,
+        turn_emitter: Callable[[str], Emit] | None = None,
         clock: Callable[[], str] = lambda: datetime.now(timezone.utc).isoformat(),
     ) -> None:
         self.repo_root = Path(repo_root)
@@ -357,6 +370,7 @@ class EngineSession:
         self._hooks = hooks
         self._mcp_servers = mcp_servers
         self._session_store = session_store
+        self._turn_emitter = turn_emitter
         self._clock = clock
 
         self.health = EngineHealth()
@@ -389,6 +403,13 @@ class EngineSession:
         # Routing keys of turns that have retired. A late message keyed to one
         # is dropped rather than handed to whichever turn is current.
         self._retired_keys: set[str] = set()
+        # What the last task notification read while main was idle said, for
+        # naming the wake-up it precedes. Caught before routing, because the
+        # notification itself is usually keyed to a retired turn and dropped.
+        self._wake_reason: dict[str, str | None] | None = None
+        # A wake turn opened by `_route` whose announcement `_deliver` has
+        # not sent yet: routing is synchronous and the emit is not.
+        self._unannounced: tuple[ActiveTurn, Event] | None = None
         # Task ids the CLI typed as something other than a subagent — in
         # practice a backgrounded `Bash` command. Held here rather than on the
         # translator because a slow command outlives the turn that ran it and
@@ -599,24 +620,42 @@ class EngineSession:
 
     @property
     def active_request_id(self) -> str | None:
-        """The request ID of the turn in flight, if there is one."""
-        return self._active_turn.request_id if self._active_turn is not None else None
+        """The request ID of the turn in flight, if there is one.
+
+        A wake turn counts: its events are the ones on screen, and what this
+        attributes — a mirrored image, a consultation's tab — belongs to it.
+        """
+        turn = self._active_turn or self._live_wake()
+        return turn.request_id if turn is not None else None
+
+    def _live_wake(self) -> ActiveTurn | None:
+        """The wake turn main is answering right now, if it is answering one.
+
+        Only up to its first result. After that a wake turn following a
+        background subagent is like any other turn doing so: settled.
+        """
+        main = self._main
+        if main is not None and main.wake and self._main_open and main.results == 0:
+            return main
+        return None
 
     def active_streams(self) -> list[dict[str, Any]]:
         """Replay payload for a client that connects mid-turn.
 
-        Background turns first, oldest first, then the turn in flight. A
-        background entry is flagged ``background``: its own presentation has
-        settled and only its subagents are still working, so a client must
-        not resume it as the foreground stream.
+        Background turns first, oldest first, then the turn in flight — a
+        user's, or main answering a wake-up. A background entry is flagged
+        ``background``: its own presentation has settled and only its
+        subagents are still working, so a client must not resume it as the
+        foreground stream.
         """
         streams = [
             {**turn.to_dict(), "background": True}
             for turn in self._background.values()
             if turn is not self._active_turn
         ]
-        if self._active_turn is not None:
-            streams.append(self._active_turn.to_dict())
+        live = self._active_turn or self._live_wake()
+        if live is not None:
+            streams.append(live.to_dict())
         return streams
 
     def note_permission_prompt(
@@ -632,6 +671,9 @@ class EngineSession:
         background subagent has outlived its own. Returns ``None`` when no
         turn owns it, which is a request raised outside a turn — legal, and
         rendered without a turn attribution.
+
+        A wake turn is a fallback as the turn in flight is: the CLI can ask
+        about a call before the drain has read the message that made it.
         """
         owner = next(
             (
@@ -639,7 +681,7 @@ class EngineSession:
                 for key in (agent_id, tool_use_id)
                 if key and key in self._owners
             ),
-            self._active_turn,
+            self._active_turn or self._live_wake(),
         )
         if owner is None:
             return None
@@ -937,6 +979,11 @@ class EngineSession:
     async def disconnect(self) -> None:
         """Shut the session down as part of graceful shutdown."""
         await self._stop_background_drain()
+        # The drain was the only reader of a wake turn's reply, so nothing
+        # else will ever close it.
+        await self._end_wake(
+            RuntimeError("The engine was disconnected while main was answering a wake-up.")
+        )
         await self._stop_token_watchdog()
         async with self._lifecycle_lock:
             client, self._client = self._client, None
@@ -1171,9 +1218,16 @@ class EngineSession:
         — hands every message here, so a background subagent's messages reach
         the turn that spawned it however many turns later they arrive.
         """
+        self._note_wake_reason(message)
         owner = self._route(message)
         if owner is None:
             return
+        if self._unannounced is not None and self._unannounced[0] is owner:
+            # Ahead of the turn's first event, so a browser has adopted the
+            # request before anything arrives for it.
+            _, announcement = self._unannounced
+            self._unannounced = None
+            await self._emit(owner.emit, announcement)
         # Registered before translating: a nested tool call's own events can
         # follow in the same breath, and they route by the id this message
         # introduces.
@@ -1206,7 +1260,11 @@ class EngineSession:
 
         What carries none of those is main speaking, and main speaks for
         :attr:`_main`: the user turn that last took it, or — once a result
-        has closed it — the turn whose task notification woke main up.
+        has closed it — the turn whose task notification woke main up, or
+        the turn still following background work. When main wakes with
+        neither, because the turn it last spoke for has retired, the reply
+        answers nobody's turn and gets one of its own
+        (:meth:`_open_wake_turn`).
 
         A message keyed to a turn that has already retired is dropped rather
         than handed to whoever is current, which is the mis-attribution this
@@ -1222,10 +1280,158 @@ class EngineSession:
         if _is_main_speech(message) and not self._main_open:
             # Main speaking unprompted: the follow-up a task notification
             # woke it for, which answers the turn that owns the task.
-            self._main = self._woken or self._main or self._pricing
+            reason, self._wake_reason = self._wake_reason, None
+            if self._woken is not None:
+                self._main = self._woken
+            elif (
+                self._main is None or self._main.retired
+            ) and self._turn_emitter is not None:
+                self._main = self._open_wake_turn(reason)
+            else:
+                self._main = self._main or self._pricing
             self._main_open = True
             self._woken = None
         return self._main or self._pricing
+
+    def _note_wake_reason(self, message: Any) -> None:
+        """Keep what a task notification read while main is idle says.
+
+        A backgrounded command finishing is announced this way just before
+        main wakes for it; a ``Monitor`` event is not announced at all
+        (measured with ``scripts/probe_monitor_wake.py``, CLI 2.1.325). One
+        read while main is speaking is folded into that reply and names
+        nothing that follows it.
+        """
+        from claude_agent_sdk import TaskNotificationMessage
+
+        if self._main_open or not isinstance(message, TaskNotificationMessage):
+            return
+        summary = getattr(message, "summary", None)
+        task_id = getattr(message, "task_id", None)
+        self._wake_reason = {
+            "summary": summary if isinstance(summary, str) and summary else None,
+            "task_id": task_id if isinstance(task_id, str) and task_id else None,
+        }
+
+    def _open_wake_turn(self, reason: Mapping[str, str | None] | None) -> ActiveTurn:
+        """Start a turn for main's reply to a wake-up nobody is waiting on.
+
+        A ``Monitor`` event, a backgrounded command finishing or a monitor
+        expiring wakes main after the turn that armed it has settled, and
+        main replies — sometimes for minutes of tool calls. Handed to that
+        turn, the reply went to a request every browser had already torn
+        down, which dropped all of it until a reload read it back from the
+        transcript (``specs5/known-issues.md``).
+
+        So it is a turn in its own right: a request id minted here, its own
+        cost anchor, and a ``wakeTurnStarted`` announcement that lets a
+        browser adopt the request the way it adopts a peer's. The live view
+        then has the shape the reload has — a note saying main was woken,
+        then main's reply.
+        """
+        assert self._turn_emitter is not None
+        request_id = f"wake-{uuid.uuid4().hex[:12]}"
+        # Its own anchor, as a user turn has: what main spends answering the
+        # wake-up is this turn's cost and nobody else's.
+        self._cost.start_turn()
+        turn = ActiveTurn(
+            request_id=request_id,
+            translator=TurnTranslator(
+                request_id, non_subagent_tasks=self._non_subagent_tasks
+            ),
+            started_at=self._clock(),
+            emit=self._turn_emitter(request_id),
+            wake=True,
+        )
+        self._pricing = turn
+        reason = reason or {}
+        self._unannounced = (
+            turn,
+            Event(
+                "wakeTurnStarted",
+                {
+                    # None for a Monitor event: the stream does not say what
+                    # woke main, and a guess would be worse than a generic
+                    # label.
+                    "summary": reason.get("summary"),
+                    "task_id": reason.get("task_id"),
+                },
+            ),
+        )
+        logger.info("Main woke with no turn waiting; answering as %s", request_id)
+        return turn
+
+    async def _end_wake(self, exc: BaseException) -> None:
+        """Close a wake turn whose reply will never reach its result.
+
+        The drain is the only thing reading it, so a drain that stops — the
+        stream closing, a failure, a disconnect — would otherwise leave every
+        browser that adopted it with a spinner nothing clears.
+        """
+        wake = self._live_wake()
+        if wake is None:
+            return
+        await self._fail_turn(wake, wake.emit, exc)
+        wake.results += 1
+        self._release(wake)
+        self._retire(wake)
+
+    async def _fold_wake(self, wake: ActiveTurn, into: ActiveTurn) -> None:
+        """Close a wake turn whose reply a user's prompt has just joined.
+
+        The CLI folds a prompt that arrives mid-reply into that reply, so the
+        rest of it, and the one result both produce, are the new turn's. The
+        wake turn keeps what it had drawn and gets the result the engine will
+        never send it — unpriced, because the spend lands on the newer turn,
+        whose anchor it falls after.
+        """
+        stats = wake.translator.stats
+        payload = self._price_for(
+            wake,
+            {
+                "session_id": wake.translator.session_id,
+                "response": wake.translator.response_text(),
+                "subtype": "success",
+                "is_error": False,
+                "num_turns": 0,
+                "duration_ms": 0,
+                "duration_api_ms": 0,
+                "usage": None,
+                "model_usage": None,
+                "total_cost_usd": None,
+                "tool_calls": stats.tool_calls,
+                "permission_prompts": stats.permission_prompts,
+                "files_modified": list(stats.files_modified),
+                "cancelled": wake.cancelled,
+                "mirror_gap": stats.mirror_gap,
+                "user_message_id": None,
+                "background_tasks": [],
+                "wake": True,
+                "folded_into": into.request_id,
+            },
+        )
+        wake.results += 1
+        wake.last_result = payload
+        self._release(wake)
+        await self._emit(wake.emit, Event("streamComplete", payload))
+        self._retire(wake)
+
+    @staticmethod
+    def _release(turn: ActiveTurn) -> None:
+        """Mark ``turn`` finished for anything waiting on it — Stop's watchdog.
+
+        Never the watchdog this runs inside: one that expired closes the wake
+        turn on its way to disconnecting, and cancelling itself there would
+        abandon the disconnect at its first suspension.
+        """
+        turn.done.set()
+        watchdog = turn.drain_watchdog
+        if (
+            watchdog is not None
+            and not watchdog.done()
+            and watchdog is not asyncio.current_task()
+        ):
+            watchdog.cancel()
 
     def _register(self, owner: ActiveTurn, message: Any) -> None:
         """File every id ``message`` introduces under ``owner``."""
@@ -1256,6 +1462,14 @@ class EngineSession:
         if owner.results > 1:
             payload["continuation"] = True
             payload["background_finished"] = not owner.tasks_in_flight
+        if owner.wake:
+            # The service's cue to run the housekeeping a user turn gets when
+            # `run_turn` returns, which a wake turn never does.
+            payload["wake"] = True
+            if owner.results == 1:
+                # Its first result is what Stop's watchdog waits on, as a
+                # user turn's is.
+                self._release(owner)
         owner.last_result = payload
         await self._emit(
             owner.emit, Event("streamComplete", payload, turn_scoped=event.turn_scoped)
@@ -1278,11 +1492,17 @@ class EngineSession:
 
         Immediately, not once main's current reply ends: the CLI folds a
         prompt that arrives mid-reply into that reply, so the one result both
-        produce is the only one the new turn will ever get.
+        produce is the only one the new turn will ever get. A wake turn that
+        was mid-reply is closed here for that reason (:meth:`_fold_wake`).
         """
+        wake = self._live_wake()
         self._main = turn
         self._main_open = True
         self._woken = None
+        # Whatever it named has been answered inside this turn, or never will be.
+        self._wake_reason = None
+        if wake is not None:
+            await self._fold_wake(wake, turn)
         await self._finalize_background(skip=turn)
 
     async def _finalize_background(self, skip: ActiveTurn | None) -> None:
@@ -1328,6 +1548,7 @@ class EngineSession:
 
     def _retire(self, turn: ActiveTurn) -> None:
         """Stop routing to ``turn``; nothing more of it will be shown."""
+        turn.retired = True
         self._background.pop(turn.request_id, None)
         for key in [key for key, owner in self._owners.items() if owner is turn]:
             del self._owners[key]
@@ -1344,6 +1565,8 @@ class EngineSession:
         self._main_open = False
         self._woken = None
         self._pricing = None
+        self._wake_reason = None
+        self._unannounced = None
 
     def _price_for(self, turn: ActiveTurn, payload: dict[str, Any]) -> dict[str, Any]:
         """Price one result for ``turn``.
@@ -1422,12 +1645,19 @@ class EngineSession:
             async for message in client.receive_messages():
                 await self._deliver(message)
         except asyncio.CancelledError:
+            # The next turn taking the stream over, which reads on through any
+            # wake turn's reply and closes it (`_take_main`).
             raise
-        except Exception:
+        except Exception as exc:
             # Never fatal: no turn is running, and the next one re-reads the
             # stream from scratch. Losing the tail of a background agent is
             # worth strictly less than a raise out of a detached task.
             logger.exception("Background drain failed; stopping it")
+            await self._end_wake(exc)
+        else:
+            await self._end_wake(
+                SessionLostError("The engine closed the stream while main was answering a wake-up.")
+            )
 
     async def _fail_turn(
         self, active: ActiveTurn, emit: Emit | None, exc: BaseException
@@ -1471,6 +1701,8 @@ class EngineSession:
             "user_message_id": active.translator.user_message_id,
             "errors": [str(exc) or type(exc).__name__],
         }
+        if active.wake:
+            result["wake"] = True
         # Through the ledger like any other result, which prices it `unpriced`:
         # this footer is ours, the engine never sent one, and whatever the turn
         # spent before it died is still on the session's running total for the
@@ -1524,8 +1756,11 @@ class EngineSession:
         the result message, whose ``terminal_reason`` will be
         ``aborted_streaming`` or ``aborted_tools``. Skipping that drain
         routes the interrupted turn's tail into the next turn's UI.
+
+        A wake turn is stopped the same way; the drain is what reads it to
+        its result.
         """
-        active = self._active_turn
+        active = self._active_turn or self._live_wake()
         if active is None:
             return {"status": "idle"}
         if request_id and request_id != active.request_id:
@@ -1582,6 +1817,9 @@ class EngineSession:
             f"the session was disconnected. Resume to continue this conversation."
         )
         await self._stop_background_drain()
+        # A user turn's pump fails on the closed client and closes it; a wake
+        # turn was read by the drain just stopped, so nothing else will.
+        await self._end_wake(SessionLostError(self.health.last_error))
         client, self._client = self._client, None
         if client is not None:
             await _quiet_disconnect(client)

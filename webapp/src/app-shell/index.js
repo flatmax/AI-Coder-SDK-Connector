@@ -1013,6 +1013,17 @@ export class AppShell extends JRPCClient {
     return true;
   }
 
+  wakeTurnStarted(requestId, data) {
+    // Main answering a wake-up — a Monitor event, a background command
+    // finishing — with no turn waiting on it. The server gave the reply a
+    // request id of its own, and this is the chat panel's cue to adopt it
+    // before its first chunk arrives.
+    window.dispatchEvent(new CustomEvent('wake-turn-started', {
+      detail: { requestId, data },
+    }));
+    return true;
+  }
+
   commitResult(result) {
     window.dispatchEvent(new CustomEvent('commit-result', { detail: result }));
     // Refresh open viewers after a commit. The working

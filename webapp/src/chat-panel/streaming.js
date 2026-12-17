@@ -1493,6 +1493,26 @@ export function onUserMessage(panel, event) {
 function adoptPeerTurn(panel, requestId) {
   const tab = panel._tabs.get('main');
   if (!tab) return;
+  if (tab.streaming && tab.currentRequestId === tab.wakeRequestId) {
+    // Main was answering a wake-up. The CLI folds the peer's prompt into that
+    // reply, and the server closes the wake turn right after this broadcast
+    // with what it had drawn — so it is parked, not dropped, for that close
+    // to find.
+    tab.streams.delete(tab.currentRequestId);
+    tab.streaming = false;
+    tab.streamingContent = '';
+    tab.streamStartedAt = null;
+  }
+  adoptTurn(panel, tab, requestId);
+}
+
+/**
+ * Take a turn no browser sent into `tab`, as a reconnect adopts a running one.
+ *
+ * A turn already lingering there for its background work is parked first, so
+ * its remaining events still have somewhere to go.
+ */
+function adoptTurn(panel, tab, requestId) {
   parkBackgroundTurn(tab);
   resetTurnBlocks(tab.turnBlocks);
   resumeStreamBlocks(panel, tab, {
@@ -1502,6 +1522,51 @@ function adoptPeerTurn(panel, requestId) {
   });
   startStreamTimerTick(panel);
   panel.requestUpdate();
+}
+
+/**
+ * What the wake-up note says when the server cannot name what woke main.
+ *
+ * A `Monitor` event reaches the stream with nothing saying which monitor
+ * fired; a reload reads the name back from the transcript.
+ */
+const WAKE_FALLBACK = 'Main was woken by a background event';
+
+/**
+ * Handle a `wake-turn-started` window event: main answering a wake-up with
+ * nobody's turn waiting on it.
+ *
+ * A `Monitor` event or a backgrounded command finishing wakes main after the
+ * turn that armed it has settled. The server gives that reply a request id of
+ * its own (`session.py` § `_open_wake_turn`), and without adopting it here
+ * `liveOwner` dropped every event of it — tool calls, edits, the answer —
+ * until a reload drew them from the transcript (specs5/known-issues.md).
+ *
+ * Drawn the way the reload draws it: a `🤖` note saying what woke main, then
+ * main's reply as a turn of its own. A panel running a turn of its own keeps
+ * it, and gets the note alone — the server folds the reply into that turn.
+ */
+export function onWakeTurnStarted(panel, event) {
+  const { requestId, data } = event.detail || {};
+  if (typeof requestId !== 'string' || !requestId) return;
+  if (liveOwner(panel, requestId)) return;
+  const tab = panel._tabs.get('main');
+  if (!tab) return;
+  const summary = typeof data?.summary === 'string' && data.summary.trim()
+    ? data.summary.trim()
+    : WAKE_FALLBACK;
+  // On `main` rather than through `panel.messages`, which is whichever tab is
+  // in front — a subagent's, if that is what the user is reading.
+  tab.messages = [
+    ...tab.messages,
+    { role: 'user', content: `🤖 ${summary}`, system_event: true },
+  ];
+  if (tab.streaming) {
+    panel.requestUpdate();
+    return;
+  }
+  tab.wakeRequestId = requestId;
+  adoptTurn(panel, tab, requestId);
 }
 
 // ---------------------------------------------------------------

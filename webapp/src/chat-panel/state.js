@@ -113,6 +113,11 @@ export function makeTabState() {
     // the continuation result lands — see `noteFollowUp` in streaming.js. A
     // parked record carries the same field. Null when main is not following up.
     followUpStartedAt: null,
+    // The request id of the wake turn this tab adopted — main answering a
+    // Monitor event or a finished background command with no turn waiting on
+    // it (`onWakeTurnStarted` in streaming.js). Read only to tell that turn
+    // from one somebody sent. Null when the tab never adopted one.
+    wakeRequestId: null,
     // Run-timer start stamp. Set to Date.now() the
     // moment a turn's stream is armed on this tab
     // (send, resume-after-reconnect, agent spawn /
