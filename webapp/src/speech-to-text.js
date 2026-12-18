@@ -21,12 +21,19 @@
 //     final transcripts. Reduces flicker in the textarea.
 //   - LED reflects recognition state (inactive /
 //     listening / speaking / standby).
-//   - Listens only while the window has focus. Losing it
-//     stops capture at once and puts the toggle in
-//     standby; regaining it resumes. Only one window has
-//     focus, so with dictation on in several app
-//     instances only that one listens — no messages pass
-//     between them.
+//   - Listens only while the window has focus and is
+//     not hidden. Losing either stops capture at once and
+//     puts the toggle in standby; regaining them resumes.
+//   - Yields the microphone when another window takes it.
+//     Chrome aborts a running recognition when another
+//     page starts one; the aborted window waits in standby
+//     until it is used again (focus, becoming visible, a
+//     click or a keypress) rather than restarting. Focus
+//     alone cannot arbitrate, because it can be emulated:
+//     chrome-devtools-mcp turns on CDP focus emulation for
+//     every tab it touches, and from then on each of them
+//     reports focus and never sees a blur. No messages
+//     pass between instances.
 //   - Errors stop the session and revert to inactive.
 //   - Unsupported browsers hide the button entirely.
 //   - Disconnect stops the session cleanly to release
@@ -49,6 +56,15 @@ import { speechLanguage } from './speech-language.js';
  * tight-loop churn on utterance boundaries.
  */
 const _RESTART_DELAY_MS = 150;
+
+/**
+ * Input that resumes a window in standby: the user is
+ * using this window, whatever focus says. Deliberate
+ * input only — a pointer merely passing over a window is
+ * not a choice of window.
+ */
+const _INPUT_EVENTS = ['pointerdown', 'keydown'];
+const _INPUT_OPTIONS = { capture: true, passive: true };
 
 /**
  * Resolve the browser's SpeechRecognition constructor.
@@ -74,9 +90,10 @@ export class SpeechToText extends LitElement {
      *   - 'listening' — audio-start fired, waiting for
      *     speech, pulsing accent
      *   - 'speaking' — speech-start fired, solid accent
-     *   - 'standby' — toggle on, but the window does not
-     *     have focus, so nothing is captured; resumes on
-     *     focus
+     *   - 'standby' — toggle on, but nothing is captured:
+     *     the window lacks focus, is hidden, or another
+     *     window took the microphone. Resumes on focus, on
+     *     becoming visible, or on a click or keypress here
      */
     _state: { type: String, state: true },
   };
@@ -165,6 +182,8 @@ export class SpeechToText extends LitElement {
     this._restartTimer = null;
     this._onWindowFocus = this._onWindowFocus.bind(this);
     this._onWindowBlur = this._onWindowBlur.bind(this);
+    this._onVisibilityChange = this._onVisibilityChange.bind(this);
+    this._onUserInput = this._onUserInput.bind(this);
   }
 
   // ---------------------------------------------------------------
@@ -182,6 +201,10 @@ export class SpeechToText extends LitElement {
     }
     window.addEventListener('focus', this._onWindowFocus);
     window.addEventListener('blur', this._onWindowBlur);
+    document.addEventListener('visibilitychange', this._onVisibilityChange);
+    for (const type of _INPUT_EVENTS) {
+      window.addEventListener(type, this._onUserInput, _INPUT_OPTIONS);
+    }
   }
 
   disconnectedCallback() {
@@ -190,6 +213,10 @@ export class SpeechToText extends LitElement {
     // test teardown).
     window.removeEventListener('focus', this._onWindowFocus);
     window.removeEventListener('blur', this._onWindowBlur);
+    document.removeEventListener('visibilitychange', this._onVisibilityChange);
+    for (const type of _INPUT_EVENTS) {
+      window.removeEventListener(type, this._onUserInput, _INPUT_OPTIONS);
+    }
     this._stopRecognition();
     super.disconnectedCallback();
   }
@@ -241,7 +268,7 @@ export class SpeechToText extends LitElement {
     this._active = true;
     // A click focuses the window first, so this only
     // matters for a programmatic toggle() from elsewhere.
-    if (!document.hasFocus()) {
+    if (!this._canListen()) {
       this._state = 'standby';
       return;
     }
@@ -259,29 +286,75 @@ export class SpeechToText extends LitElement {
     this._stopRecognition();
   }
 
-  /** Resume dictation that losing focus paused. */
-  _onWindowFocus() {
+  /**
+   * Whether this window may capture now: it has focus and
+   * is not hidden. Visibility is checked as well as focus
+   * because focus can be emulated (module docstring) and
+   * visibility is not, so a background tab still knows it
+   * is one.
+   */
+  _canListen() {
+    return document.hasFocus() && document.visibilityState !== 'hidden';
+  }
+
+  /** Leave standby with a fresh cycle, if allowed to listen. */
+  _resume() {
     if (!this._active || this._state !== 'standby') return;
+    if (!this._canListen()) return;
     this._state = 'listening';
     this._startRecognition();
   }
 
   /**
-   * Stop capturing when the window loses focus — to
-   * another application, another browser window or tab,
-   * or the HTML preview's iframe. The preview counts as
-   * leaving because once focus is inside it, this window
-   * gets no event when focus then leaves the browser.
+   * Stop capturing and wait in standby.
    *
    * Words already spoken are kept: `stop()` ends capture
    * at once but still returns a result for the audio it
    * has, so a sentence finished just before switching
    * windows still arrives.
    */
-  _onWindowBlur() {
+  _pause() {
     if (!this._active || this._state === 'standby') return;
     this._state = 'standby';
     this._stopRecognition({ keepResult: true });
+  }
+
+  _onWindowFocus() {
+    this._resume();
+  }
+
+  /**
+   * The window lost focus — to another application,
+   * another browser window or tab, or the HTML preview's
+   * iframe. The preview counts as leaving because once
+   * focus is inside it, this window gets no event when
+   * focus then leaves the browser.
+   */
+  _onWindowBlur() {
+    this._pause();
+  }
+
+  /**
+   * Hidden means another tab of this browser window is in
+   * front. A blur says the same when focus is real; this
+   * says it when focus is emulated.
+   */
+  _onVisibilityChange() {
+    if (document.visibilityState === 'hidden') {
+      this._pause();
+    } else {
+      this._resume();
+    }
+  }
+
+  /**
+   * A click or keypress in this window takes the
+   * microphone back from the window it yielded to. With
+   * real focus the focus event has already resumed it, so
+   * this matters only when focus is emulated.
+   */
+  _onUserInput() {
+    this._resume();
   }
 
   _startRecognition() {
@@ -344,9 +417,16 @@ export class SpeechToText extends LitElement {
       // just a cycle boundary. Let the auto-restart handle
       // it without notifying the user.
       const code = event && event.error ? event.error : '';
-      // `aborted` means another session took the
-      // microphone; onend's restart decides by focus.
-      if (code === 'no-speech' || code === 'aborted') return;
+      if (code === 'no-speech') return;
+      // `aborted`: another window started a recognition,
+      // and Chrome runs one at a time. Yield to it rather
+      // than restart — a restart would abort that window
+      // in turn, and if both believe they have focus they
+      // take the microphone from each other every cycle.
+      if (code === 'aborted') {
+        this._pause();
+        return;
+      }
       // Real error — stop and notify.
       this._active = false;
       this._state = 'inactive';
@@ -371,10 +451,9 @@ export class SpeechToText extends LitElement {
         this._restartTimer = null;
         if (!this._active) return;
         // Blur normally stops the cycle before it gets here.
-        // This catches a blur that arrived out of order —
-        // e.g. after another window's start aborted this
-        // one — so an unfocused window never restarts.
-        if (!document.hasFocus()) {
+        // This catches a blur that arrived out of order, so
+        // an unfocused or hidden window never restarts.
+        if (!this._canListen()) {
           this._state = 'standby';
           return;
         }
@@ -437,11 +516,14 @@ export class SpeechToText extends LitElement {
 
   render() {
     const standby = this._state === 'standby';
-    // A click on this button focuses the window (which
-    // resumes) and then toggles, so it turns dictation off.
+    // A click on this button resumes (by focusing the
+    // window, or as input in it) and then toggles, so it
+    // turns dictation off.
     const title = standby
-      ? 'Dictation paused: this window does not have focus. '
-        + 'It resumes when you return; click here to turn it off.'
+      ? 'Dictation paused: this window does not have focus, '
+        + 'or another window has the microphone. It resumes '
+        + 'when you click or type in this window; this '
+        + 'button turns it off.'
       : this._active
         ? 'Stop dictation'
         : 'Start voice dictation';
@@ -472,4 +554,4 @@ export class SpeechToText extends LitElement {
 customElements.define('aic-speech-to-text', SpeechToText);
 
 // Exported for tests.
-export { _RESTART_DELAY_MS, _getRecognitionCtor };
+export { _INPUT_EVENTS, _RESTART_DELAY_MS, _getRecognitionCtor };

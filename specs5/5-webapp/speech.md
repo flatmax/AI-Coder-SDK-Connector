@@ -24,7 +24,7 @@ A dedicated component rendered inside the chat input area. Hosted by the chat pa
 1. Start a speech recognition session
 2. On utterance end — auto-restart after a short delay so dictation feels continuous
 3. Each utterance dispatches a transcript custom event with the recognized text
-4. Continues until the user clicks the button again; pauses in standby while the window does not have focus (§ Focus)
+4. Continues until the user clicks the button again; pauses in standby while the window does not have focus, is hidden, or has yielded the microphone to another window (§ Focus)
 
 ### Off
 
@@ -47,7 +47,7 @@ A small indicator on the toggle button reflects recognition state:
 | Inactive | (none) | Default muted |
 | Listening | Listening | Pulsing accent color (waiting for speech) |
 | Speaking | Speaking | Solid accent color (speech detected) |
-| Standby | Standby | Hollow amber ring, and the button's red glow gives way to a dashed amber border (on, but not listening) |
+| Standby | Standby | Hollow amber ring, and the button's red glow gives way to a dashed amber border (on, but not listening — whatever the reason, § Focus) |
 
 The listening and speaking transitions are driven by the recognition API's audio-start, speech-start, and speech-end events; standby is § Focus.
 
@@ -62,29 +62,33 @@ application, a call, or someone in the room never lands in the message box.
   listening but still returns a result for the audio it has, so a sentence finished just before switching
   windows is not lost. Nothing else from that cycle reaches the component — no LED change, no restart
 - **Regaining focus resumes** with a fresh cycle
-- **Focus is checked at every start**, not only on the window events: turning dictation on without focus
-  (possible only through a programmatic `toggle()`, since a click focuses the window first) waits in
-  standby, and a cycle that ends without focus does not restart. That second check catches a blur that
-  arrives after the cycle already ended — when another window's start aborted it, for instance
+- **A hidden tab is treated as unfocused.** `visibilitychange` to hidden pauses like a blur and becoming
+  visible again resumes, so switching tabs within one browser window hands the microphone over even when
+  focus is emulated (§ Yielding the microphone)
+- **Focus and visibility are checked at every start**, not only on the window events: turning dictation
+  on without focus (possible only through a programmatic `toggle()`, since a click focuses the window
+  first) waits in standby, and a cycle that ends without focus, or hidden, does not restart. That second
+  check catches a blur that arrives after the cycle already ended
 - **Focus moving into the HTML preview counts as leaving.** The preview is an iframe, a separate document;
   once focus is inside it, the app gets no event when focus then leaves the browser window, so staying on
   would mean listening on with nothing to say when to stop. Clicking back into the app resumes
 
-Clicking the mic button in standby turns dictation off: the click first focuses the window, which
-resumes, and then toggles. The tooltip says so.
+Clicking the mic button in standby turns dictation off: the click first focuses the window (or, with
+focus emulated, its pointer-down counts as input), which resumes, and then toggles. The tooltip says so.
 
-**Several app instances.** Only one window has focus, so with dictation on in several instances only the
-focused one listens, and switching windows hands the microphone over. No messages pass between them —
-each instance serves on its own port, so each is its own origin, and `BroadcastChannel`, Web Locks and
-`localStorage` events would not cross. The same holds across different browsers, which share no
-microphone session at all.
+**Several app instances.** With real focus only one window has it, so with dictation on in several
+instances only the focused one listens, and switching windows hands the microphone over. No messages pass
+between them — each instance serves on its own port, so each is its own origin, and `BroadcastChannel`,
+Web Locks and `localStorage` events would not cross. The same holds across different browsers, which
+share no microphone session at all.
 
 **What it replaced.** The 2026-12-08 rule was "focus claims the microphone; losing focus does not release
 it", so that dictation kept running while the user read a terminal or a PDF. It was replaced 2026-12-10 at
 the user's request: an unfocused window must not capture. The rule before that — treating `aborted` as
 an ordinary cycle boundary — had two windows abort each other every cycle (67 aborts each in about 20
-seconds, measured in Chrome 158 with two windows on different ports); a window without focus never
-restarts, so that cannot recur.
+seconds, measured in Chrome 158 with two windows on different ports). The 2026-12-10 rule relied on "a
+window without focus never restarts" to stop that recurring; focus emulation brought it back, and since
+2026-12-18 an aborted window does not restart at all (§ Yielding the microphone).
 
 What it does not do:
 
@@ -93,6 +97,48 @@ What it does not do:
   not what comes after
 - Not measured in a real browser: whether Chrome's microphone permission prompt blurs the page. If it
   does, the first activation lands in standby and resumes on the first click back into the app
+
+### Yielding the microphone
+
+**Built 2026-12-18.** **A window whose recognition is aborted gives the microphone up**: it goes to
+standby and does not restart. Chrome runs one recognition at a time and aborts the running one when
+another page starts, so `aborted` means another window took the microphone. The yielded window resumes
+only when it is used again — a real focus event, becoming visible, or a `pointerdown` or `keydown` in it
+(captured on `window`, so input inside any shadow root counts). The abort raises no error.
+
+Why focus alone was not enough: **focus can be emulated**, and on this user's machine it routinely is.
+`chrome-devtools-mcp` is configured at user scope with `--autoConnect`, so every Claude session of every
+app instance attaches to the user's real Chrome, and from 1.16.0 (and still in 1.17.0) any page tool —
+`evaluate_script`, `select_page`, a snapshot — calls `page.emulateFocusedPage(true)` on the tab it
+touches ("Background pages need emulated focus for multi-agent workflows"). From then on, for as long as
+that session stays attached, the tab reports `document.hasFocus() === true` and never receives a blur.
+Two such tabs with dictation on each restarted after every utterance, each start aborting the other —
+the battle the user reported on 2026-12-18 between two windows and between two tabs of one window.
+Measured that day: four app tabs on ports 18999, 19000, 19001 and 19002 all reported `hasFocus()` true
+and `visible` at once, with four `chrome-devtools-mcp` servers running. Caveat on that measurement: the
+probe was itself an `evaluate_script`, which turns emulation on before it runs, so it proves the
+mechanism rather than the state of those tabs before the probe.
+
+Visibility is not emulated, so a background tab still knows it is one — which is why § Focus also checks
+it.
+
+The wrong belief it replaced: "`aborted` means another session took the microphone; the restart decides
+by focus" — sound with real focus, where only the focused window restarts, and a loop when every window
+believes it is focused.
+
+What it does not do:
+
+- **With focus emulated, looking at a window does not move the microphone.** Nothing tells an emulated
+  window that the user has arrived until they click or type in it; until then the window they left keeps
+  listening and keeps the transcript. Pointer movement is deliberately not a signal — a cursor passing
+  over a window on its way elsewhere would take the microphone
+- **A hand-over can land the wrong way round.** If window A starts during the 150 ms gap between window
+  B's cycles, B has no recognition to abort, restarts (its emulated focus says yes) and aborts A. A
+  click or keypress in A takes it back
+- **Clicking the mic button in a yielded window turns dictation off**, as for any standby (§ Focus):
+  pointer-down resumes, then the click toggles. Click the message box instead to take the microphone back
+- Chrome aborting a recognition for a reason other than another page starting would also land in
+  standby. None is known; if one exists it shows as standby, not as silent loss of dictation
 
 ## Event Flow
 
@@ -294,6 +340,8 @@ than answering it.
 - LED state always reflects the actual recognition lifecycle (inactive / listening / speaking / standby)
 - A window in standby never looks like one that is listening
 - A window without focus never captures audio — dictation pauses in standby on blur and resumes on focus
+- A hidden tab never captures audio, whatever focus reports
+- A window whose recognition another window's start aborted never restarts on its own — only focus, becoming visible, or input in it resumes it
 - Transcripts are always inserted at the cursor position, never appended unconditionally
 - Space separators are added only when the adjacent text is non-whitespace — no duplicate spaces
 - Existing textarea content is never overwritten by a transcript insertion
