@@ -103,6 +103,9 @@ class FakeSession:
         # list, and a session that has heard nothing has heard nothing about
         # zero windows rather than about an unknown number of them.
         self.rate_limits = []
+        # Nothing running in the background, which the real property reports
+        # as an empty list rather than None.
+        self.background_tasks = []
         # No priced result and no connect, so no cost and no clock.
         self.session_usage = {
             "total_cost_usd": None,
@@ -2145,6 +2148,10 @@ class TestState:
             "streaming_active",
             "active_streams",
             "compaction",
+            # What the engine is running in the background, for the LED
+            # row's indicator: a reload while a monitor runs would otherwise
+            # learn of it only when the set next changes.
+            "background_tasks",
             "rate_limit",
             "permission_mode",
             # The postures this engine accepts, so the selector can offer
@@ -2179,6 +2186,22 @@ class TestState:
         service.session.rate_limit = {"status": "allowed_warning", "utilization": 0.9}
         state = await service.get_current_state()
         assert state["rate_limit"]["utilization"] == 0.9
+
+    async def test_the_snapshot_carries_what_runs_in_the_background(self, service):
+        """The CLI reports the set only when it changes, and a monitor can
+        run for hours without changing it."""
+        assert (await service.get_current_state())["background_tasks"] == []
+        running = [
+            {
+                "task_id": "b1",
+                "task_type": "local_bash",
+                "description": "probe",
+                "subagent_type": None,
+            }
+        ]
+        service.session.background_tasks = running
+        state = await service.get_current_state()
+        assert state["background_tasks"] == running
 
     async def test_current_state_reports_the_engine_as_not_yet_ready(self, service):
         state = await service.get_current_state()

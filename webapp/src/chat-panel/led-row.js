@@ -13,6 +13,10 @@
 // `onStreamChunk`); the LED row reads that state
 // directly off `panel._tabs` on each render.
 //
+// After the dots comes the "running in background"
+// chip, drawn by `background-tasks.js` from
+// `panel._backgroundTasks` and absent while nothing runs.
+//
 // A per-tab *mode* used to be read here too, from
 // `panel._tabModes`, and appended to every tooltip as
 // `(code)` / `(doc+xref)`. Those were the native
@@ -39,6 +43,7 @@
 //     ``tabs.js``.
 
 import { html } from 'lit';
+import { renderBackgroundTasks } from './background-tasks.js';
 import { subagentLedState, subagentLedTooltip } from './subagent-tabs.js';
 import { onTabClick } from './tabs.js';
 
@@ -225,6 +230,7 @@ export function renderLedRow(panel) {
           ></button>
         `;
       })}
+      ${renderBackgroundTasks(panel)}
     </div>
   `;
 }

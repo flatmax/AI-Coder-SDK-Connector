@@ -1288,6 +1288,10 @@ class ClaudeCodeService:
             # seconds of apparently hung UI, which is the failure the
             # indicator exists to prevent.
             "compaction": self.session.compaction_state,
+            # Monitors, backgrounded commands and background subagents still
+            # running. The CLI reports the set only when it changes, and a
+            # monitor on a quiet log can go hours without changing it.
+            "background_tasks": self.session.background_tasks,
             # The last rate-limit record, for the HUD's Rate limits section.
             # None until the CLI sends one, which it does on a status change
             # rather than per turn — so unlike `compaction` above, this is

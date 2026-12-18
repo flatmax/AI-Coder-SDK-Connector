@@ -412,3 +412,68 @@ Tests: `TestWakeTurns` (session), `TestWakeTurnHousekeeping` (service) and
 
 One behaviour is new and deliberate: while main answers a wake-up, the composer is held like any running
 turn, and Stop ends the reply.
+
+---
+
+**Nothing shows that background work is running.** Reported 2026-12-18 from a live session, after main
+had said a run was going on as a background job: *"apparently the system is monitoring in the background
+but there's no indicator to me".* ✅ *Fixed the same day. The chip has been seen arriving live, in the user's
+screenshot after a restart. Left in the inbox until it is also seen leaving when a real `Monitor`
+ends.*
+
+**The CLI already reported it; the app dropped it.** CLI 2.1.325 sends
+`SystemMessage(subtype="background_tasks_changed", data={"tasks": [...]})`, which is the whole set again
+every time it changes. The translator had no branch for that subtype, so it went to the generic
+`systemEvent` channel, and nothing there draws it. The turn that started the work had settled, so the
+next thing the user saw was main replying to something they had not asked. That is the gap the entry
+above closed for the reply, but not for the wait before it.
+
+**Measured** 2026-12-18 with [`probe_background_tasks.py`](../scripts/probe_background_tasks.py)
+(haiku, one background `Bash` and one background `Task`):
+
+- A `run_in_background` command is `task_type: "local_bash"`. A Monitor's `TaskStartedMessage` was
+  measured as `local_bash` the day before (entry above). No field in the entry tells the two apart.
+- A background subagent is `local_agent`, with `subagent_type`.
+- The subagent's own foreground `Bash` (`owned_by_subagent`, not backgrounded) is **not** listed.
+- The snapshot arrives before the matching `TaskStartedMessage`. A smaller one follows each
+  `TaskNotificationMessage`, and the last is `[]`. That last one arrives between turns, which the
+  always-on drain forwards.
+
+**What changed.** The snapshot is its own session-wide event, `backgroundTasks {tasks}`
+([`messages.py`](../src/aic_dc/claude_code/messages.py) `_background_tasks`). Each entry is
+`task_id`, `task_type`, `description` and `subagent_type`. A payload that isn't a list stays a generic
+`systemEvent` rather than being read as "nothing runs". The session keeps the last set (`background_tasks`)
+and `get_current_state` serves it, because a Monitor on a quiet log can go hours without a push that a
+reload would otherwise need. The set is cleared on `disconnect`, on a new CLI process
+(`_forget_turns`) and on a lost engine. Background commands are children of the process, so all
+three end them without the CLI saying so.
+
+In the browser, a chip at the end of the LED row ([`background-tasks.js`](../webapp/src/chat-panel/background-tasks.js))
+shows "1 running in background: <description>", or a count for several. Its tooltip lists each task as a
+command or a `<type>` agent and says main wakes when one reports. Both a Monitor and a backgrounded
+command show as "command", the one word true of each. A lost engine or a session swap clears the chip;
+a push with no list leaves it alone.
+
+**What the chip opens** (added the same day, after the user asked what the work was *doing*). A command
+opens the `Bash` or `Monitor` card that started it, centred and briefly ringed, and that card's header
+is the command. If a subagent started the command (`parent_task_id`), the card is in that subagent's tab.
+An agent opens its own tab. With several running, a click expands the chip into one button per task, on
+a line of its own in the strip. An entry with nowhere to go stays a button but does nothing: an agent
+with no tab, or a command whose call isn't known yet.
+
+The snapshot carries no `tool_use_id`, and it arrives *before* the `TaskStartedMessage` that does. So
+the translator turns a shell's start into `backgroundTaskStarted {task_id, tool_use_id}`. The session
+folds that into its set and re-sends the set, and never forwards the start itself
+([`session.py`](../src/aic_dc/claude_code/session.py) `_with_launches`). An entry is briefly
+`tool_use_id: null` in between. The card's `data-block-id` is the `tool_use_id`, both live and in
+history.
+
+Tests:
+
+- `TestSystemMessages` (four `background` tests) and `TestBackgroundTasks` (session). Each of the
+  session's three clears was mutated out and caught.
+- The service snapshot-key test.
+- `chat-panel/background-tasks.test.js`, including § opening what a task is doing. Seven mutations
+  of the browser side were each caught: no tab switch, no scroll, the list never closing, the engine-loss
+  path skipping the setter, `parent_task_id` ignored, an unjoined command going to Main, and no toggle.
+

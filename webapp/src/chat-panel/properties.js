@@ -348,6 +348,18 @@ export const PROPERTIES = {
    */
   _engineHealth: { type: Object, state: true },
   /**
+   * What the engine is running in the background — monitors, backgrounded
+   * commands, background subagents — as the CLI last reported the set. Drives
+   * the chip at the end of the LED row (background-tasks.js). Empty, never
+   * null: nothing running is the common case, not an unknown.
+   */
+  _backgroundTasks: { type: Array, state: true },
+  /**
+   * Whether the chip is expanded into one button per task. Only meaningful
+   * with two or more running; `setBackgroundTasks` closes it below that.
+   */
+  _backgroundTasksOpen: { type: Boolean, state: true },
+  /**
    * The peer conversation this session is in, either role, or null. From
    * `get_current_state.peer` and the `peerChanged` push; drives the consent
    * card, both banners and the composer lock (peer-conversation.js).

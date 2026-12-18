@@ -429,6 +429,14 @@ class EngineSession:
         # because this is only ever read as a duration and a wall clock that
         # steps backwards would produce a negative one.
         self._compacting_since: float | None = None
+        # The CLI's last `background_tasks_changed` set — see
+        # `background_tasks`.
+        self._background_tasks: list[dict[str, Any]] = []
+        # Task id → the tool call that started it, for the entries of that set:
+        # the set names a task without the call, and the call's card is where
+        # the command is written down. See `backgroundTaskStarted` in
+        # `_fold_session_state`.
+        self._background_launches: dict[str, str] = {}
         # Rate-limit records, **keyed by `rate_limit_type`**. Held rather than
         # only forwarded, for the reason the SDK's own docstring gives: the
         # event fires when the status *transitions*, not per turn, so a
@@ -522,6 +530,42 @@ class EngineSession:
             return None
         elapsed = time.monotonic() - self._compacting_since
         return {"elapsed_seconds": max(0.0, elapsed)}
+
+    @property
+    def background_tasks(self) -> list[dict[str, Any]]:
+        """What the engine is running in the background — for a first paint.
+
+        A ``Monitor``, a ``run_in_background`` command, a background subagent:
+        each outlives the turn that started it and wakes main when it fires,
+        and until this nothing on screen said any of them was running. The CLI
+        reports the whole set on every change as ``background_tasks_changed``
+        (``messages.py`` § ``_background_tasks``), and the last one is kept
+        here because the next change may be hours off — a monitor watching a
+        log runs until it times out.
+
+        Each entry carries the ``tool_use_id`` of the call that started it,
+        or None until that is known — the CLI's entries do not include it, and
+        its ``task_started`` arrives just *after* the set that first lists the
+        task. The browser uses it to take the user to the card the command is
+        written on.
+
+        Cleared whenever the CLI process ends, since its background commands
+        end with it: :meth:`disconnect`, a lost session in :meth:`_fail_turn`,
+        and :meth:`_forget_turns` on connect.
+        """
+        return [dict(task) for task in self._background_tasks]
+
+    def _forget_background_work(self) -> None:
+        """The CLI process is gone, and its background work with it."""
+        self._background_tasks = []
+        self._background_launches = {}
+
+    def _with_launches(self, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """``tasks`` with each one's starting call, where it is known."""
+        return [
+            {**task, "tool_use_id": self._background_launches.get(task["task_id"])}
+            for task in tasks
+        ]
 
     @property
     def rate_limit(self) -> dict[str, Any] | None:
@@ -992,6 +1036,9 @@ class EngineSession:
             # here would outlive the process that set it: the browser survives
             # a server restart and would ask for state before the first turn.
             self._compacting_since = None
+            # Nor is anything running in the background: the commands were
+            # the process's children.
+            self._forget_background_work()
             if client is not None:
                 await _quiet_disconnect(client)
                 logger.info("Claude Code session disconnected")
@@ -1135,13 +1182,15 @@ class EngineSession:
             )
         return result
 
-    def _fold_session_state(self, active: ActiveTurn, event: Event) -> Event:
+    def _fold_session_state(self, active: ActiveTurn, event: Event) -> Event | None:
         """Complete one translated event with state only the session holds.
 
         A ``TurnTranslator`` knows one turn. Two events need more than that,
         and one needs to be *counted* as well as emitted, so all three are
         finished here rather than in the translator — which keeps the pump and
         the background drain agreeing on the arithmetic by construction.
+
+        None means the event was the session's alone and is not forwarded.
         """
         if event.name == "engineHealth":
             self.health.note_mirror_gap()
@@ -1177,6 +1226,38 @@ class EngineSession:
             elif stage == "compaction_ended":
                 self._compacting_since = None
             return event
+        if event.name == "backgroundTasks":
+            # Held for the same reason as the two above — see
+            # `background_tasks`. A whole set every time, so it replaces.
+            tasks = event.payload.get("tasks")
+            tasks = [dict(task) for task in tasks] if isinstance(tasks, list) else []
+            # A task that has left the set has finished, and its launch with
+            # it. Only one that *left*: a start can precede the first set that
+            # lists it, and pruning to the new set would drop that.
+            running = {task["task_id"] for task in tasks}
+            for task in self._background_tasks:
+                if task["task_id"] not in running:
+                    self._background_launches.pop(task["task_id"], None)
+            self._background_tasks = self._with_launches(tasks)
+            return Event(
+                "backgroundTasks", {"tasks": self.background_tasks}, turn_scoped=False
+            )
+        if event.name == "backgroundTaskStarted":
+            # Which call started a task the set already lists, or soon will.
+            # Measured order: the set arrives first, so the entry went out
+            # without its call, and the set is sent again now that it has one.
+            # Never forwarded as itself — the browser only knows the set.
+            task_id = event.payload.get("task_id")
+            tool_use_id = event.payload.get("tool_use_id")
+            if not (isinstance(task_id, str) and isinstance(tool_use_id, str)):
+                return None
+            self._background_launches[task_id] = tool_use_id
+            if not any(task["task_id"] == task_id for task in self._background_tasks):
+                return None
+            self._background_tasks = self._with_launches(self._background_tasks)
+            return Event(
+                "backgroundTasks", {"tasks": self.background_tasks}, turn_scoped=False
+            )
         if event.name == "streamComplete":
             # A compaction never outlives the turn it happened in. Without
             # this a turn that died mid-compaction would leave the flag set,
@@ -1233,7 +1314,10 @@ class EngineSession:
         # introduces.
         self._register(owner, message)
         for event in owner.translator.translate(message):
-            event = self._fold_session_state(owner, event)
+            folded = self._fold_session_state(owner, event)
+            if folded is None:
+                continue
+            event = folded
             if event.name == "streamComplete":
                 await self._complete(owner, event)
                 continue
@@ -1567,6 +1651,7 @@ class EngineSession:
         self._pricing = None
         self._wake_reason = None
         self._unannounced = None
+        self._forget_background_work()
 
     def _price_for(self, turn: ActiveTurn, payload: dict[str, Any]) -> dict[str, Any]:
         """Price one result for ``turn``.
@@ -1678,6 +1763,10 @@ class EngineSession:
             # Nothing more will arrive for them either.
             for turn in self._background.values():
                 turn.tasks_in_flight.clear()
+            # Gone with the process. No event of its own: the `engineHealth`
+            # below is how a listening browser learns the engine is down,
+            # and a downed engine runs nothing.
+            self._forget_background_work()
             await self._finalize_background(skip=active)
         self.health.last_error = str(exc) or type(exc).__name__
 

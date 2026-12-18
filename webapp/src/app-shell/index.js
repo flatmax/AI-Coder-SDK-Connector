@@ -1347,6 +1347,16 @@ export class AppShell extends JRPCClient {
   }
 
   /**
+   * What the engine is running in the background — monitors, backgrounded
+   * commands, background subagents — as one whole set, every time it
+   * changes. Session-wide: the work outlives the turn that started it.
+   */
+  backgroundTasks(data) {
+    window.dispatchEvent(new CustomEvent('background-tasks', { detail: data }));
+    return true;
+  }
+
+  /**
    * A peer conversation opened, changed status or ended (CC-23).
    *
    * Session-wide: the consent card must reach whichever browser is open, and

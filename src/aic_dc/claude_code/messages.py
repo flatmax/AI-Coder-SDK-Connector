@@ -583,6 +583,11 @@ class TurnTranslator:
             if events is not None:
                 return events
 
+        if subtype == "background_tasks_changed":
+            tasks = _background_tasks(data.get("tasks"))
+            if tasks is not None:
+                return [Event("backgroundTasks", {"tasks": tasks}, turn_scoped=False)]
+
         logger.debug("Generic system message subtype=%s", subtype)
         return [Event("systemEvent", {"subtype": subtype, "data": data})]
 
@@ -732,9 +737,42 @@ class TurnTranslator:
             "terminal": bool(status) and status in TERMINAL_TASK_STATUSES,
         }
         if self._is_not_a_subagent(payload):
-            return []
+            return self._background_launch(kind, payload)
         self._record_subagent(payload)
         return [Event("subagentEvent", payload)]
+
+    @staticmethod
+    def _background_launch(kind: str, payload: dict[str, Any]) -> list[Event]:
+        """Which tool call started a shell task — the one thing kept of it.
+
+        A shell task is not a subagent and gets no row or tab, but the
+        background-work chip needs to say *which command* is running, and the
+        CLI's ``background_tasks_changed`` entries name a task without the
+        call that started it. Only ``task_started`` carries that, as
+        ``tool_use_id``, and the call's card is where the command is written
+        down. The session folds this into the set and does not forward it
+        (``session.py`` § ``_fold_session_state``).
+
+        Only the start: every later message about the task is already known
+        by the time it arrives, or (an orphan) is about a command that is not
+        running.
+        """
+        task_id = payload.get("task_id")
+        tool_use_id = payload.get("tool_use_id")
+        if kind != "started" or not (
+            isinstance(task_id, str)
+            and task_id
+            and isinstance(tool_use_id, str)
+            and tool_use_id
+        ):
+            return []
+        return [
+            Event(
+                "backgroundTaskStarted",
+                {"task_id": task_id, "tool_use_id": tool_use_id},
+                turn_scoped=False,
+            )
+        ]
 
     @staticmethod
     def _task_key(payload: dict[str, Any]) -> str | None:
@@ -1410,6 +1448,49 @@ def _iso_utc(epoch_seconds: float) -> str:
         # absent `invoked_at` as "no time to show".
         logger.warning("Unusable wall-clock reading for a tool card: %r", epoch_seconds)
         return ""
+
+
+def _background_tasks(raw: Any) -> list[dict[str, Any]] | None:
+    """The entries of a ``background_tasks_changed`` snapshot, or None.
+
+    The CLI sends the whole set of work running in the background every time
+    it changes, ending with ``[]``. Measured on 2026-12-18 against CLI 2.1.325
+    (``scripts/probe_background_tasks.py``, ``scripts/probe_monitor_wake.py``):
+
+    - a ``Monitor`` and a ``run_in_background`` Bash command are both
+      ``task_type="local_bash"``, and nothing in the entry tells them apart;
+    - a background subagent is ``local_agent`` and adds ``subagent_type``;
+    - a subagent's own foreground Bash is *not* listed, although it emits a
+      ``task_started`` of its own.
+
+    Entries also carry a ``run_id``, which nothing here reads, and a
+    ``parent_task_id`` naming the subagent task that launched the work, absent
+    when main did — kept, because a command a subagent started is written down
+    in that subagent's tab rather than Main's. What no entry carries is the
+    tool call that started the work; the session adds it
+    (``backgroundTaskStarted``). A payload with no list returns None rather
+    than ``[]``: an unreadable snapshot is not evidence that the work stopped.
+    """
+    if not isinstance(raw, list):
+        return None
+
+    def text(value: Any) -> str | None:
+        return value if isinstance(value, str) and value else None
+
+    tasks: list[dict[str, Any]] = []
+    for entry in raw:
+        if not isinstance(entry, dict) or text(entry.get("task_id")) is None:
+            continue
+        tasks.append(
+            {
+                "task_id": entry["task_id"],
+                "task_type": text(entry.get("task_type")),
+                "description": text(entry.get("description")),
+                "subagent_type": text(entry.get("subagent_type")),
+                "parent_task_id": text(entry.get("parent_task_id")),
+            }
+        )
+    return tasks
 
 
 def _stream_kind(content_block_type: str) -> str:

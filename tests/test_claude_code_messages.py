@@ -420,6 +420,127 @@ class TestSystemMessages:
             assert names(events) == ["systemEvent"]
             assert events[0].payload["subtype"] == "status"
 
+    def test_the_background_set_becomes_its_own_event(self, translator):
+        """The CLI's whole list of running background work, every time it
+        changes — measured 2026-12-18 with a backgrounded command and a
+        background subagent running at once (scripts/probe_background_tasks.py).
+        Session-wide: what is running is not a property of any one turn."""
+        events = translator.translate(
+            SystemMessage(
+                subtype="background_tasks_changed",
+                data={
+                    "type": "system",
+                    "subtype": "background_tasks_changed",
+                    "tasks": [
+                        {
+                            "task_id": "bhn05zopd",
+                            "run_id": "0mxs0so1q-a9ad52c4",
+                            "task_type": "local_bash",
+                            "description": "Run delayed echo in background",
+                        },
+                        {
+                            "task_id": "a9f1085e1adebc349",
+                            "run_id": "0mxs0soaq-96a23d5f",
+                            "task_type": "local_agent",
+                            "subagent_type": "general-purpose",
+                            "description": "probe agent",
+                        },
+                    ],
+                    "uuid": "u",
+                    "session_id": "s",
+                },
+            )
+        )
+        assert names(events) == ["backgroundTasks"]
+        assert events[0].turn_scoped is False
+        assert events[0].payload == {
+            "tasks": [
+                {
+                    "task_id": "bhn05zopd",
+                    "task_type": "local_bash",
+                    "description": "Run delayed echo in background",
+                    "subagent_type": None,
+                    "parent_task_id": None,
+                },
+                {
+                    "task_id": "a9f1085e1adebc349",
+                    "task_type": "local_agent",
+                    "description": "probe agent",
+                    "subagent_type": "general-purpose",
+                    "parent_task_id": None,
+                },
+            ]
+        }
+
+    def test_a_background_entry_names_the_subagent_that_launched_it(
+        self, translator
+    ):
+        """CLI 2.1.325 documents `parent_task_id` as the subagent task whose
+        agent launched the work, absent when main did. A command a subagent
+        started is written down in that subagent's tab, not Main's."""
+        events = translator.translate(
+            SystemMessage(
+                subtype="background_tasks_changed",
+                data={
+                    "tasks": [
+                        {
+                            "task_id": "b9jwi8ri1",
+                            "task_type": "local_bash",
+                            "description": "tail the log",
+                            "parent_task_id": "a9f1085e1adebc349",
+                        }
+                    ]
+                },
+            )
+        )
+        assert events[0].payload["tasks"][0]["parent_task_id"] == "a9f1085e1adebc349"
+
+    def test_an_empty_background_set_is_news(self, translator):
+        """The last task finishing is reported as `[]`, and that is the
+        message that takes the indicator down."""
+        events = translator.translate(
+            SystemMessage(subtype="background_tasks_changed", data={"tasks": []})
+        )
+        assert names(events) == ["backgroundTasks"]
+        assert events[0].payload == {"tasks": []}
+
+    def test_a_background_entry_with_no_id_is_skipped(self, translator):
+        """Every entry measured has one; one without is not something the
+        indicator could tell apart from its neighbours. Untyped fields are
+        read as absent rather than passed through."""
+        events = translator.translate(
+            SystemMessage(
+                subtype="background_tasks_changed",
+                data={
+                    "tasks": [
+                        "not a record",
+                        {"description": "anonymous"},
+                        {"task_id": "b1", "description": 7, "task_type": None},
+                    ]
+                },
+            )
+        )
+        assert events[0].payload == {
+            "tasks": [
+                {
+                    "task_id": "b1",
+                    "task_type": None,
+                    "description": None,
+                    "subagent_type": None,
+                    "parent_task_id": None,
+                }
+            ]
+        }
+
+    def test_an_unreadable_background_set_stays_generic(self, translator):
+        """No list at all is not an empty one. Reading it as `[]` would take
+        down an indicator for work that is still running."""
+        events = translator.translate(
+            SystemMessage(subtype="background_tasks_changed", data={"tasks": None})
+        )
+        assert names(events) == ["systemEvent"]
+        assert events[0].payload["subtype"] == "background_tasks_changed"
+
     def test_unknown_subtype_reaches_the_generic_channel(self, translator):
         """A CLI upgrade must degrade to shown-but-unstyled, never silent."""
         events = translator.translate(
@@ -2068,3 +2189,17 @@ class TestNonSubagentTasks:
         translator.translate(self._started("b1", "local_bash"))
         other = TurnTranslator("req-other")
         assert other._non_subagent_tasks is not translator._non_subagent_tasks
+
+    def test_a_shell_start_says_which_call_started_it(self, translator):
+        """The background-work chip names a command by the card it is written
+        on, and only `task_started` says which card that is."""
+        started = self._started("b9jwi8ri1", "local_bash", "mutation trials")
+        started.tool_use_id = "toolu_01Launch"
+        events = translator.translate(started)
+        assert names(events) == ["backgroundTaskStarted"]
+        assert events[0].payload == {
+            "task_id": "b9jwi8ri1",
+            "tool_use_id": "toolu_01Launch",
+        }
+        assert events[0].turn_scoped is False
+        assert translator.rendered_subagents() == []

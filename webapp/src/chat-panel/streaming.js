@@ -46,6 +46,7 @@
 //     backgrounded, panel briefly display:none); both paths drain the same
 //     staging map, so whichever runs second finds it empty.
 
+import { setBackgroundTasks } from './background-tasks.js';
 import {
   applyPermissionOutcome,
   applyReplayBlocks,
@@ -705,6 +706,10 @@ export function onEngineHealth(panel, event) {
   // in favour of nothing.
   if (!data || typeof data !== 'object' || Array.isArray(data)) return;
   panel._engineHealth = data;
+  // A downed engine runs nothing in the background: the commands were its
+  // children. The server sends no set of its own to say so — this report is
+  // the news — and the next process starts with nothing running.
+  if (data.connected === false) setBackgroundTasks(panel, []);
 }
 
 /**

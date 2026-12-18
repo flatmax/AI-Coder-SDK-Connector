@@ -36,6 +36,10 @@
 
 import { hydrateImageRefs, imageRefKey, imageRefsOf } from '../image-refs.js';
 import { SPEECH_STATE_EVENT } from '../speech-player.js';
+import {
+  onBackgroundTasks,
+  setBackgroundTasks,
+} from './background-tasks.js';
 import { compactionSummary } from './block-render.js';
 import { resetTurnBlocks } from './blocks.js';
 import { onOpenHistory } from './input.js';
@@ -117,6 +121,7 @@ export function bindEventHandlers(panel) {
   panel._onHookEvent = (e) => onHookEvent(panel, e);
   panel._onRateLimit = (e) => onRateLimit(panel, e);
   panel._onEngineHealth = (e) => onEngineHealth(panel, e);
+  panel._onBackgroundTasks = (e) => onBackgroundTasks(panel, e);
   panel._onPeerChanged = (e) => onPeerChanged(panel, e);
   panel._onSystemEvent = (e) => onSystemEvent(panel, e);
   panel._onPermissionRequest = (e) => onPermissionRequest(panel, e);
@@ -358,6 +363,7 @@ export function attachEventListeners(panel) {
   window.addEventListener('hook-event', panel._onHookEvent);
   window.addEventListener('rate-limit', panel._onRateLimit);
   window.addEventListener('engine-health', panel._onEngineHealth);
+  window.addEventListener('background-tasks', panel._onBackgroundTasks);
   window.addEventListener('peer-changed', panel._onPeerChanged);
   window.addEventListener('engine-changed', panel._onEngineChangedBound);
   window.addEventListener('system-event', panel._onSystemEvent);
@@ -445,6 +451,7 @@ export function detachEventListeners(panel) {
   window.removeEventListener('hook-event', panel._onHookEvent);
   window.removeEventListener('rate-limit', panel._onRateLimit);
   window.removeEventListener('engine-health', panel._onEngineHealth);
+  window.removeEventListener('background-tasks', panel._onBackgroundTasks);
   window.removeEventListener('peer-changed', panel._onPeerChanged);
   window.removeEventListener('engine-changed', panel._onEngineChangedBound);
   window.removeEventListener('system-event', panel._onSystemEvent);
@@ -525,6 +532,9 @@ export function onSessionChanged(panel, event) {
   // subagent's feed active, the loaded session's messages would land in that
   // tab and disappear with it.
   clearSubagentTabs(panel);
+  // A swap replaces the CLI process, and its background commands were the
+  // process's children. The new one reports its own set when it has one.
+  setBackgroundTasks(panel, []);
   panel.messages = msgs.map(restoreMessage);
   panel._streaming = false;
   panel._streamingContent = '';
@@ -988,6 +998,10 @@ export async function loadEngineState(panel) {
   if (state.engine_health && typeof state.engine_health === 'object') {
     panel._engineHealth = state.engine_health;
   }
+  // The whole truth as of the snapshot, so absent means nothing runs — the
+  // other engines report no such set. The CLI re-sends it only on a change,
+  // and a monitor on a quiet log can go hours without one.
+  setBackgroundTasks(panel, state.background_tasks);
   applyPeerSnapshot(panel, state);
   noteDiskWarning(panel, state.disk_warning);
   resumeActiveStreams(panel, state.active_streams);
