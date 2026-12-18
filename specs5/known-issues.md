@@ -477,3 +477,44 @@ Tests:
   of the browser side were each caught: no tab switch, no scroll, the list never closing, the engine-loss
   path skipping the setter, `parent_task_id` ignored, an unjoined command going to Main, and no toggle.
 
+---
+
+**A server restart turns every background command it kills into an empty subagent tab.** Found
+2026-12-18 from a live session. Right after the restart that brought in the chip above, the user saw
+two tabs, `1 b80gkh90n` and `2 bm12qo9en`, each holding only `🤖 <id>`. They asked what the tabs were
+doing. **Neither was doing anything.** The panel state (Chrome DevTools) showed both as
+`status: "stopped"`, `task_type: null`, `description: ""`, with the summary *"Orphaned by a previous
+Claude Code process exit and reported in an aggregate summary."* The one command still running,
+`b9jwi8ri1`, was correctly in the chip and had no tab. ✅ *Fixed the same day, under unit tests. Seeing
+it live needs a restart that kills a running background command.*
+
+**Cause.** The restart killed the old CLI process along with its background shells. On `--resume` the
+new CLI rebuilds them from the transcript (2.1.325, `Mi` near `"Orphaned by a previous…"` in the bundled
+binary). It reports each one through `Qa`, a `task_notification` that carries `task_id`, `run_id`,
+`tool_use_id`, `status`, `output_file` and `summary`, but **no `task_type`**. `_is_not_a_subagent`
+recognises a shell only by the `local_bash` type on its `TaskStartedMessage`. That start message went to
+the previous server, and its latch died with it, so the notification passed as a subagent and became a
+settled amber tab with nothing to show.
+
+**What could recognise it.** The summary can't: the bulk text is the same for orphaned shells, agents
+and workflows. The id can. The CLI mints task ids from a fixed table (`local_bash:"b"`,
+`local_agent:"a"`, `local_workflow:"w"`, `monitor_mcp:"m"`, …) as the prefix plus 8 base-36 characters.
+It validates its own ids with that rule (`q$(type, id)`: length 9, prefix, base-36 tail). So
+`^b[0-9a-z]{8}$` is a `local_bash` id by the CLI's own definition. That is still an observation rather
+than a contract, the same standing as `_NON_SUBAGENT_TASK_TYPES`. Every live id seen so far fits:
+`b80gkh90n`, `bm12qo9en`, `b9jwi8ri1`, and Monitors `b9o8mkptw` and `bn48pd0w2`. An agent's task id is
+its 17-character agent id, for example `a9f1085e1adebc349`.
+
+**Decision.** The user was asked whether to drop these orphans the way the latch drops a live shell, or
+to give background commands tabs of their own. They chose to drop them, and to have the chip open the
+card a command was started from instead (entry above, § What the chip opens).
+
+**What changed.** `_is_not_a_subagent` also reads a task id matching `^b[0-9a-z]{8}$` as a shell, and
+latches it like a typed one ([`messages.py`](../src/aic_dc/claude_code/messages.py) `_SHELL_TASK_ID`).
+An orphaned *agent* still reports, because its id is not that shape. The rule only ever drops a task.
+If the CLI changes its id scheme, a shell would come back as an empty tab, the symptom above. No
+subagent would be lost.
+
+Tests: `TestNonSubagentTasks`. These cover the orphan dropped, the orphan latched, an orphaned agent kept,
+and the id shape at its edges (8 or 10 characters, upper case, an `a` prefix, a non-CLI id). Removing
+the id rule was caught.

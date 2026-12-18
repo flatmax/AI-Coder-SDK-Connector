@@ -2190,6 +2190,62 @@ class TestNonSubagentTasks:
         other = TurnTranslator("req-other")
         assert other._non_subagent_tasks is not translator._non_subagent_tasks
 
+    @staticmethod
+    def _orphaned(task_id, tool_use_id="toolu_019FcnzWUXSqYpbzm2a2Vv2w"):
+        """What a resumed CLI says about a command its predecessor ran.
+
+        Captured live 2026-12-18 after a server restart, and matched to the
+        CLI's own source (`Qa` in 2.1.325): no `task_type`, no `task_started`
+        before it, a summary shared with orphaned agents.
+        """
+        return TaskNotificationMessage(
+            subtype="task_notification",
+            data={},
+            task_id=task_id,
+            status="stopped",
+            output_file="",
+            summary=(
+                "Orphaned by a previous Claude Code process exit and reported "
+                "in an aggregate summary."
+            ),
+            uuid="u",
+            session_id="s",
+            tool_use_id=tool_use_id,
+        )
+
+    def test_a_command_orphaned_by_a_restart_is_not_a_subagent(self, translator):
+        """The two empty tabs, `b80gkh90n` and `bm12qo9en`, reported live."""
+        assert translator.translate(self._orphaned("b80gkh90n")) == []
+        assert translator.translate(self._orphaned("bm12qo9en")) == []
+        assert translator.rendered_subagents() == []
+
+    def test_an_orphaned_command_is_latched_like_a_typed_one(self, translator):
+        """So a trailing `updated` about it is dropped too."""
+        translator.translate(self._orphaned("b80gkh90n"))
+        assert "b80gkh90n" in translator._non_subagent_tasks
+
+    def test_an_orphaned_subagent_still_reports(self, translator):
+        """The control. An agent's task id is its agent id, which no shell id
+        can be mistaken for, and a dead subagent must not vanish silently."""
+        events = translator.translate(self._orphaned("a9f1085e1adebc349"))
+        assert names(events) == ["subagentEvent"]
+
+    @pytest.mark.parametrize(
+        "task_id",
+        [
+            "b80gkh90",  # one short
+            "b80gkh90nn",  # one long
+            "B80GKH90N",  # the CLI's alphabet is lower case
+            "a80gkh90n",  # an agent's prefix
+            "task-1",
+        ],
+    )
+    def test_only_the_cli_shell_id_shape_is_read_as_a_shell(
+        self, translator, task_id
+    ):
+        events = translator.translate(self._orphaned(task_id))
+        assert names(events) == ["subagentEvent"]
+
     def test_a_shell_start_says_which_call_started_it(self, translator):
         """The background-work chip names a command by the card it is written
         on, and only `task_started` says which card that is."""
@@ -2203,3 +2259,7 @@ class TestNonSubagentTasks:
         }
         assert events[0].turn_scoped is False
         assert translator.rendered_subagents() == []
+
+    def test_only_the_start_says_so(self, translator):
+        """An orphan carries a `tool_use_id` too, but nothing is running."""
+        assert translator.translate(self._orphaned("b80gkh90n")) == []

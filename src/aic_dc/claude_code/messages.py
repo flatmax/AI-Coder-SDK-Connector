@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -125,6 +126,29 @@ _SUBAGENT_KEY_FIELDS = ("task_id", "agent_id", "tool_use_id")
 # task id below: `TaskProgressMessage` has no `task_type` field at all, so only
 # the first message of a bash task says what it is.
 _NON_SUBAGENT_TASK_TYPES = frozenset({"local_bash"})
+
+# A `local_bash` task id, by the CLI's own definition — for the one message
+# about a shell that reaches us with no `task_type` and no `task_started`
+# before it.
+#
+# Restart the server while a background command runs and the CLI process dies
+# with it. On `--resume` the new CLI finds the command in the transcript with
+# no completion record and reports it dead: a `task_notification` with
+# `status="stopped"` and the summary *"Orphaned by a previous Claude Code
+# process exit…"*, carrying `task_id` and `tool_use_id` but no `task_type`.
+# Its `task_started` went to the previous server, so the latch never saw it,
+# and the notification became a settled subagent tab holding nothing but its
+# own id (specs5/known-issues.md § *A server restart turns every background
+# command it kills into an empty subagent tab*). The summary cannot tell a
+# shell from an agent — the bulk text is the same for both.
+#
+# The id can. CLI 2.1.325 mints every task id from one table — `local_bash`
+# "b", `local_agent` "a", `local_workflow` "w", `monitor_mcp` "m", … — as the
+# prefix and eight base-36 characters, and validates its own ids against the
+# same rule. An agent's task id is its seventeen-character agent id instead,
+# so it cannot match. Like `_NON_SUBAGENT_TASK_TYPES` this is an observation
+# rather than a contract; unlike it, it needs no earlier message.
+_SHELL_TASK_ID = re.compile(r"b[0-9a-z]{8}")
 
 # The fields a subagent row accumulates across the four Task* messages.
 # `type` is deliberately absent: it names the *event*, and a snapshot row
@@ -806,7 +830,10 @@ class TurnTranslator:
         the turn that started it has ended.
         """
         key = self._task_key(payload)
-        if payload.get("task_type") in _NON_SUBAGENT_TASK_TYPES:
+        task_id = payload.get("task_id")
+        if payload.get("task_type") in _NON_SUBAGENT_TASK_TYPES or (
+            isinstance(task_id, str) and _SHELL_TASK_ID.fullmatch(task_id)
+        ):
             if key is not None:
                 self._non_subagent_tasks.add(key)
             return True
