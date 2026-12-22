@@ -68,7 +68,7 @@ def test_engine_defaults_survive_the_loader() -> None:
 
 def test_app_config_has_only_the_live_sections() -> None:
     """app.json is the two indexes, the history thresholds, the engine
-    choice, and nothing else.
+    choice, the Whisper dictation settings, and nothing else.
 
     Five sections went with the native engine — ``url_cache``,
     ``history_compaction``, ``agents``, ``reasoning`` and
@@ -80,6 +80,7 @@ def test_app_config_has_only_the_live_sections() -> None:
         "doc_index",
         "history",
         "engines",
+        "speech",
     }
 
 

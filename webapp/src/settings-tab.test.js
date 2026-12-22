@@ -2861,3 +2861,83 @@ describe('aic-settings-tab speech language', () => {
     expect(panel(el)).toBeNull();
   });
 });
+
+describe('aic-settings-tab dictation engine', () => {
+  const KEY = 'aic-dc-speech-engine';
+
+  class FakeRecognition {}
+
+  beforeEach(() => {
+    localStorage.clear();
+    window.SpeechRecognition = FakeRecognition;
+  });
+
+  afterEach(async () => {
+    const { _setWhisperStatusForTest } = await import('./speech-engine.js');
+    _setWhisperStatusForTest({ known: false });
+    delete window.SpeechRecognition;
+    delete window.AudioContext;
+    delete navigator.mediaDevices;
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  function panel(el) {
+    return el.shadowRoot.querySelector('.speech-engine-panel');
+  }
+
+  function installMicrophone() {
+    window.AudioContext = class {};
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: async () => ({}) },
+    });
+  }
+
+  it('says Whisper is chosen but the browser is in use when the host lacks it', async () => {
+    installMicrophone();
+    publishFakeRpc({
+      'Transcriber.is_available': async () => ({
+        available: false, reason: 'faster-whisper is not installed',
+      }),
+    });
+    const el = mountTab();
+    await settle(el);
+    await settle(el);
+    expect(panel(el).querySelector('select').value).toBe('whisper');
+    expect(panel(el).querySelector('.speech-engine-resolved').textContent)
+      .toContain('Browser speech service');
+    expect(panel(el).querySelector('.speech-engine-fallback').textContent)
+      .toContain('faster-whisper is not installed');
+  });
+
+  it('shows Whisper and its model in use when the host has it', async () => {
+    installMicrophone();
+    const { _setWhisperStatusForTest } = await import('./speech-engine.js');
+    const el = mountTab();
+    await settle(el);
+    _setWhisperStatusForTest({ known: true, available: true, model: 'large-v3-turbo' });
+    await settle(el);
+    expect(panel(el).querySelector('.speech-engine-resolved').textContent)
+      .toContain('Whisper on this machine (large-v3-turbo)');
+    expect(panel(el).querySelector('.speech-engine-fallback')).toBeNull();
+  });
+
+  it('stores the choice in this browser', async () => {
+    const el = mountTab();
+    await settle(el);
+    const box = panel(el).querySelector('select');
+    box.value = 'browser';
+    box.dispatchEvent(new Event('change'));
+    await settle(el);
+    expect(localStorage.getItem(KEY)).toBe('browser');
+    expect(panel(el).querySelector('.speech-engine-fallback')).toBeNull();
+  });
+
+  it('is absent when neither engine can run in this browser', async () => {
+    delete window.SpeechRecognition;
+    const el = mountTab();
+    await settle(el);
+    expect(panel(el)).toBeNull();
+  });
+});

@@ -397,6 +397,7 @@ function renderInputSurface(panel) {
           <aic-speech-to-text
             @transcript=${(e) => panel._onTranscript(e)}
             @recognition-error=${(e) => panel._onRecognitionError(e)}
+            @dictation-notice=${(e) => panel._onDictationNotice(e)}
           ></aic-speech-to-text>
         </div>
         ${panel._streaming

@@ -44,6 +44,7 @@ than one that says so.
   deliberately **outside** it (see § Model Panel)
 - Speech language panel — below the model panels, outside the grid for its own reasons (see § Speech
   Language)
+- Dictation engine panel — below the speech language panel (see § Dictation Engine)
 - Card grid — one card per whitelisted config type, plus preference cards
 - Inline editor area below the grid — shown when a card is selected
 - Active card visually highlighted when its editor is open
@@ -159,6 +160,25 @@ select on the value still in force, with a warning toast — a select showing `e
 still listening for `en-GB` is the silent mismatch this panel exists to end.
 
 **Hidden when the browser has neither speech API**, like the mic and speaker buttons it serves.
+
+## Dictation Engine
+
+**Built 2026-12-22.** Which recogniser the mic uses — Whisper on this machine, or the browser's cloud
+speech service. The mechanism is [`speech.md` § Dictation Engine](speech.md#dictation-engine). Below the
+speech language panel, and a panel rather than a card for the same three reasons.
+
+1. **The control** — "Whisper — local, private" and "Browser — cloud speech service"
+2. **The resolution** — `in use → Whisper on this machine (<model>)`, `in use → Browser speech
+   service`, or `none — dictation is unavailable here`
+3. **The fallback line**, only when the choice is not what is in use, saying why: the host lacks the
+   extra (the host's own reason, naming the install command), the page cannot record (not localhost or
+   https), or the host has not answered — with a *Check again* button for that last one
+4. **The note** — that Whisper keeps the voice on this machine and is configured in `app.json`'s
+   `speech` section, that the browser service streams to Microsoft or Google, and that the choice is
+   stored in this browser only
+
+Redrawn whenever availability or the choice changes, including from the host's answer arriving after the
+tab drew. Hidden when the page has neither a recogniser nor a microphone to record.
 
 ## Config Cards
 

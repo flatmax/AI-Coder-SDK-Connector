@@ -2,7 +2,12 @@
 //
 // Layer 5 Phase 2e — speech input.
 //
-// Wraps the browser's Web Speech API in a LitElement.
+// Drives one of two recognisers (specs5/5-webapp/speech.md § Dictation
+// Engine): local Whisper on the AIC-DC host (`whisper-recognition.js`,
+// the default) or the browser's Web Speech API, which sends the audio to
+// the browser vendor's cloud. Both are SpeechRecognition-shaped, so the
+// lifecycle below is the same for each; where Whisper differs (it is
+// continuous, and its results arrive after the speech) is noted inline.
 // Toggling the button starts a recognition session; each
 // final utterance fires a `transcript` CustomEvent that
 // the host (chat panel) catches and inserts at the
@@ -48,7 +53,15 @@
 
 import { LitElement, css, html } from 'lit';
 
+import {
+  ENGINE_WHISPER,
+  SPEECH_ENGINE_CHANGED,
+  browserRecognitionCtor,
+  dictationEngine,
+  speechEngineEvents,
+} from './speech-engine.js';
 import { speechLanguage } from './speech-language.js';
+import { WhisperRecognition } from './whisper-recognition.js';
 
 /**
  * Auto-restart delay after an utterance ends. Small
@@ -67,19 +80,17 @@ const _INPUT_EVENTS = ['pointerdown', 'keydown'];
 const _INPUT_OPTIONS = { capture: true, passive: true };
 
 /**
- * Resolve the browser's SpeechRecognition constructor.
- * WebKit-prefixed variant covers Safari; unprefixed
- * covers everything else. Returns null when neither is
- * available (Firefox, older browsers, non-browser
- * environments like jsdom).
+ * The recogniser constructor for the engine in use now
+ * (`dictationEngine()`): WhisperRecognition, the browser's
+ * SpeechRecognition (WebKit-prefixed on Safari), or null when
+ * neither can run (no Whisper on the host and a browser without
+ * Web Speech — Firefox; or jsdom).
  */
 function _getRecognitionCtor() {
-  if (typeof window === 'undefined') return null;
-  return (
-    window.SpeechRecognition ||
-    window.webkitSpeechRecognition ||
-    null
-  );
+  const engine = dictationEngine();
+  if (engine === null) return null;
+  if (engine === ENGINE_WHISPER) return WhisperRecognition;
+  return browserRecognitionCtor();
 }
 
 export class SpeechToText extends LitElement {
@@ -96,6 +107,12 @@ export class SpeechToText extends LitElement {
      *     becoming visible, or on a click or keypress here
      */
     _state: { type: String, state: true },
+    /**
+     * Utterances sent to Whisper and not yet answered. Shown on
+     * the LED, because with Whisper the text arrives a second or
+     * two after the speech and a silent gap reads as lost words.
+     */
+    _pending: { type: Number, state: true },
   };
 
   static styles = css`
@@ -150,6 +167,10 @@ export class SpeechToText extends LitElement {
     .led.speaking {
       background: #7ee787;
     }
+    .led.transcribing {
+      background: #58a6ff;
+      animation: pulse 0.6s ease-in-out infinite;
+    }
     .led.standby {
       background: transparent;
       box-shadow: inset 0 0 0 1px #d29922;
@@ -166,6 +187,7 @@ export class SpeechToText extends LitElement {
   constructor() {
     super();
     this._state = 'inactive';
+    this._pending = 0;
     // The SpeechRecognition instance. Held across
     // restarts in continuous mode so session state
     // persists. Null when inactive.
@@ -184,6 +206,7 @@ export class SpeechToText extends LitElement {
     this._onWindowBlur = this._onWindowBlur.bind(this);
     this._onVisibilityChange = this._onVisibilityChange.bind(this);
     this._onUserInput = this._onUserInput.bind(this);
+    this._onEngineChanged = this._onEngineChanged.bind(this);
   }
 
   // ---------------------------------------------------------------
@@ -196,9 +219,11 @@ export class SpeechToText extends LitElement {
     // support speech recognition. Saves the chat panel
     // from rendering an action-bar button that can
     // never work.
-    if (_getRecognitionCtor() === null) {
-      this.hidden = true;
-    }
+    this.hidden = _getRecognitionCtor() === null;
+    // Whisper's availability is known only once the host answers,
+    // which is after this element connects; and the Settings tab
+    // can change the engine while dictation runs.
+    speechEngineEvents.addEventListener(SPEECH_ENGINE_CHANGED, this._onEngineChanged);
     window.addEventListener('focus', this._onWindowFocus);
     window.addEventListener('blur', this._onWindowBlur);
     document.addEventListener('visibilitychange', this._onVisibilityChange);
@@ -211,6 +236,7 @@ export class SpeechToText extends LitElement {
     // Ensure the mic is released even when the component
     // is removed mid-session (tab close, navigation,
     // test teardown).
+    speechEngineEvents.removeEventListener(SPEECH_ENGINE_CHANGED, this._onEngineChanged);
     window.removeEventListener('focus', this._onWindowFocus);
     window.removeEventListener('blur', this._onWindowBlur);
     document.removeEventListener('visibilitychange', this._onVisibilityChange);
@@ -226,9 +252,9 @@ export class SpeechToText extends LitElement {
   // ---------------------------------------------------------------
 
   /**
-   * Whether speech recognition is supported in this
-   * browser. Useful for tests and for future UI code
-   * that wants to conditionally render fallback text.
+   * Whether dictation can run here now, on either engine.
+   * Whisper's half depends on the host, so this can change
+   * after load — see SPEECH_ENGINE_CHANGED.
    */
   static get isSupported() {
     return _getRecognitionCtor() !== null;
@@ -283,7 +309,35 @@ export class SpeechToText extends LitElement {
       clearTimeout(this._restartTimer);
       this._restartTimer = null;
     }
-    this._stopRecognition();
+    // Whisper answers after the speech, so switching off right after
+    // a sentence would otherwise discard it. The browser engine keeps
+    // its old behaviour: switching off drops the utterance in progress.
+    const keepResult = !!this._recognition?.deliversAfterStop;
+    this._stopRecognition({ keepResult });
+  }
+
+  /**
+   * Whisper's availability arrived or changed, or the Settings tab
+   * changed the engine. Shows or hides the button, and moves a
+   * running dictation onto the engine now in use: Whisper never ends
+   * a cycle by itself, so without this a change would wait for the
+   * next standby.
+   */
+  _onEngineChanged() {
+    const Ctor = _getRecognitionCtor();
+    this.hidden = Ctor === null;
+    // The tooltip names the engine, and nothing reactive changed.
+    this.requestUpdate();
+    if (!this._active) return;
+    if (Ctor === null) {
+      this._stopDictation();
+      return;
+    }
+    const rec = this._recognition;
+    if (!rec || rec instanceof Ctor) return;
+    this._stopRecognition({ keepResult: true });
+    this._state = 'listening';
+    this._startRecognition();
   }
 
   /**
@@ -377,6 +431,26 @@ export class SpeechToText extends LitElement {
     // of a dictation already running.
     const lang = speechLanguage();
     if (lang) rec.lang = lang;
+    // Whisper only: progress the browser engine has no use for.
+    if ('ontranscribing' in rec) {
+      rec.ontranscribing = (delta) => {
+        this._pending = Math.max(0, this._pending + delta);
+      };
+      rec.onloading = ({ model } = {}) => {
+        this.dispatchEvent(
+          new CustomEvent('dictation-notice', {
+            detail: {
+              message:
+                `Loading the Whisper model${model ? ` (${model})` : ''} on the host — `
+                + 'the first use downloads it, which can take a few minutes. '
+                + 'What you say meanwhile is transcribed once it is ready.',
+            },
+            bubbles: true,
+            composed: true,
+          }),
+        );
+      };
+    }
     rec.onaudiostart = () => {
       // Audio capture started but no speech detected yet.
       if (this._active) this._state = 'listening';
@@ -430,9 +504,10 @@ export class SpeechToText extends LitElement {
       // Real error — stop and notify.
       this._active = false;
       this._state = 'inactive';
+      const message = event && typeof event.message === 'string' ? event.message : '';
       this.dispatchEvent(
         new CustomEvent('recognition-error', {
-          detail: { error: code || 'unknown' },
+          detail: { error: code || 'unknown', ...(message ? { message } : {}) },
           bubbles: true,
           composed: true,
         }),
@@ -500,7 +575,12 @@ export class SpeechToText extends LitElement {
       rec.onaudiostart = null;
       rec.onspeechstart = null;
       rec.onspeechend = null;
-      if (!keepResult) rec.onresult = null;
+      if (!keepResult) {
+        rec.onresult = null;
+        if ('ontranscribing' in rec) rec.ontranscribing = null;
+        this._pending = 0;
+      }
+      if ('onloading' in rec) rec.onloading = null;
       rec.onerror = null;
       rec.onend = null;
       rec.stop();
@@ -513,6 +593,19 @@ export class SpeechToText extends LitElement {
   // ---------------------------------------------------------------
   // Rendering
   // ---------------------------------------------------------------
+
+  /**
+   * The LED's state class. Transcribing shows over listening and
+   * inactive — the words are still coming — but not over speaking,
+   * which is the user's own voice and more urgent to see.
+   */
+  _ledClass() {
+    if (this._pending > 0 && this._state !== 'speaking'
+        && this._state !== 'standby') {
+      return 'transcribing';
+    }
+    return this._state === 'inactive' ? '' : this._state;
+  }
 
   render() {
     const standby = this._state === 'standby';
@@ -527,6 +620,9 @@ export class SpeechToText extends LitElement {
       : this._active
         ? 'Stop dictation'
         : 'Start voice dictation';
+    const engine = dictationEngine() === ENGINE_WHISPER
+      ? ' (Whisper, on this machine)'
+      : ' (browser speech service)';
     return html`
       <button
         class="toggle ${standby
@@ -537,12 +633,10 @@ export class SpeechToText extends LitElement {
         @click=${this.toggle}
         aria-pressed=${this._active}
         aria-label=${title}
-        title=${title}
+        title=${title + engine}
       >
         <span
-          class="led ${this._state === 'inactive'
-            ? ''
-            : this._state}"
+          class="led ${this._ledClass()}"
           aria-hidden="true"
         ></span>
         🎤
