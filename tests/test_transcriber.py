@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import pytest
 
 from aic_dc import transcriber as tr
+from aic_dc import whisper_worker as ww
 from aic_dc.transcriber import Transcriber, WorkerError, run_transcription
 
 
@@ -133,6 +134,41 @@ async def test_slow_load_answers_loading_then_transcribes(monkeypatch):
     out = await service.transcribe(_pcm([1] * 10))
     assert out["text"] == "hello world"
     assert len(FakeWorker.instances) == 1
+
+
+async def test_a_load_says_what_it_is_doing():
+    gate = asyncio.Event()
+    service = _service(gate=gate)
+    state = await service.prepare()
+    assert state["phase"] == "starting"
+    assert state["elapsed"] >= 0
+    assert "downloaded" not in state
+    await asyncio.sleep(0)  # _load runs and creates the worker
+    FakeWorker.instances[0].progress = {
+        "phase": "downloading", "done": 400, "total": 1000,
+    }
+    state = service.is_available()
+    assert (state["phase"], state["downloaded"], state["download_total"]) == (
+        "downloading", 400, 1000,
+    )
+    FakeWorker.instances[0].progress = {"phase": "loading"}
+    assert service.is_available()["phase"] == "loading"
+    assert "downloaded" not in service.is_available()
+    gate.set()
+    await service._load_task
+    done = service.is_available()
+    assert done["loaded"] is True
+    assert not {"phase", "elapsed", "downloaded"} & done.keys()
+
+
+async def test_a_retried_load_does_not_report_the_failed_worker():
+    service = _service(fail_start="no such model")
+    await service.prepare()
+    with pytest.raises(WorkerError):
+        await service._load_task
+    FakeWorker.instances[0].progress = {"phase": "loading"}
+    state = await service.prepare()
+    assert state["phase"] == "starting"
 
 
 async def test_transcribe_forwards_audio_and_language():
@@ -273,6 +309,58 @@ def test_run_model_failure_is_returned_not_raised():
 
 
 # ---------------------------------------------------------------------------
+# Download progress, inside the worker
+# ---------------------------------------------------------------------------
+
+
+def _bar(desc, n, total, unit="B"):
+    return SimpleNamespace(desc=desc, n=n, total=total, unit=unit)
+
+
+def test_download_progress_follows_the_network_against_the_disk_total(monkeypatch):
+    """The shape measured with hf_xet: the disk bar moves only per file."""
+    clock = [100.0]
+    monkeypatch.setattr(ww.time, "monotonic", lambda: clock[0])
+    sent: list[tuple[int, int]] = []
+    progress = ww._DownloadProgress(lambda m: sent.append((m["done"], m["total"])))
+    disk = _bar("Reconstructing (incomplete total...)", 0, 5_000)
+    net = _bar("Downloading bytes", 0, 5_000)
+
+    progress(_bar("Fetching 4 files", 1, 4, unit="it"))
+    disk.n = 5_000  # the small files, before the large one adds its size
+    progress(disk)
+    assert sent == []  # 100% before 1% would be worse than nothing
+
+    disk.total = net.total = 80_000  # raised without an update
+    net.n = 9_000
+    progress(net)
+    net.n = 12_000
+    clock[0] += 0.1
+    progress(net)  # throttled
+    clock[0] += 0.5
+    progress(net)
+    assert sent == [(9_000, 80_000), (12_000, 80_000)]
+
+    net.n, disk.n = 80_000, 80_000
+    disk.desc = net.desc = "Download complete"  # renamed: still told apart
+    clock[0] += 1
+    progress(disk)
+    progress(net)
+    assert sent == [(9_000, 80_000), (12_000, 80_000)]  # loading follows
+
+
+def test_reporting_bar_counts_even_when_told_to_draw_nothing():
+    pytest.importorskip("tqdm")
+    seen: list[int] = []
+    bar_class = ww._reporting_bar(lambda bar: seen.append(bar.n))
+    bar = bar_class(total=10, unit="B", desc="x", name="hub", disable=True)
+    bar.update(3)
+    bar.update(4)
+    bar.close()
+    assert seen == [3, 7]
+
+
+# ---------------------------------------------------------------------------
 # The real worker process, against a stub faster_whisper
 # ---------------------------------------------------------------------------
 
@@ -304,6 +392,20 @@ _STUB = textwrap.dedent('''
             return iter([_Seg(f" n={len(audio)} omp={omp} blas={blas}")]), _Info()
 ''')
 
+#: faster_whisper.utils as the worker uses it: a download that drives the
+#: ``disabled_tqdm`` global, which the worker must have replaced.
+_STUB_UTILS = textwrap.dedent('''
+    class disabled_tqdm:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("the worker did not replace disabled_tqdm")
+
+    def download_model(name):
+        bar = disabled_tqdm(desc="Downloading bytes", unit="B", total=1000)
+        bar.update(400)
+        bar.close()
+        return name
+''')
+
 
 @pytest.fixture
 def stub_whisper(tmp_path, monkeypatch):
@@ -312,6 +414,7 @@ def stub_whisper(tmp_path, monkeypatch):
     pkg.mkdir()
     (pkg / "__init__.py").write_text(_STUB)
     (pkg / "tokenizer.py").write_text("_LANGUAGE_CODES = ('en', 'de')\n")
+    (pkg / "utils.py").write_text(_STUB_UTILS)
     src = os.path.dirname(os.path.dirname(tr.__file__))
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(tmp_path), src]))
     # What main.py does to the server, which the worker must undo.
@@ -324,6 +427,7 @@ def stub_whisper(tmp_path, monkeypatch):
 async def test_worker_process_round_trip(stub_whisper):
     worker = tr._Worker({**tr.DEFAULT_SETTINGS, "cpu_threads": 6})
     await worker.start()
+    assert worker.progress == {"phase": "loading"}
     try:
         reply = await worker.request(
             {"op": "transcribe", "audio": _pcm([1, 2, 3, 4]), "language": "en-AU"},
@@ -337,6 +441,25 @@ async def test_worker_process_round_trip(stub_whisper):
         assert [r["text"].split()[0] for r in two] == ["n=5", "n=6"]
     finally:
         worker.kill()
+
+
+def test_worker_reports_the_download_then_the_load(stub_whisper):
+    import json
+    import subprocess
+    import sys
+
+    out = subprocess.run(
+        [sys.executable, "-m", "aic_dc.whisper_worker",
+         json.dumps(tr.DEFAULT_SETTINGS)],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+    )
+    events = [json.loads(line) for line in out.stdout.splitlines()]
+    assert events[:2] == [
+        {"event": "progress", "phase": "downloading", "done": 400, "total": 1000},
+        {"event": "progress", "phase": "loading"},
+    ], out.stderr
+    assert events[2]["event"] == "ready"
+    assert len(events) == 3
 
 
 async def test_worker_load_failure_raises(stub_whisper):

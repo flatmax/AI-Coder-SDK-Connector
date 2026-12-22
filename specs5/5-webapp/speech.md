@@ -73,8 +73,9 @@ accurate of the two on technical vocabulary.
   (`deliversAfterStop`) and the sentence just finished still lands
 - **Standby releases the microphone** — the browser's recording indicator goes out — and sends the
   utterance in progress. Resuming reopens it
-- **A model still loading** answers `loading`; the page says so once in a toast and asks again every
-  1.5 s with the same audio, for up to 15 minutes. What is said during a first download is late, not lost
+- **A model still loading** answers `loading`, and the page asks again every 1.5 s with the same audio,
+  for up to 15 minutes. What is said during a first download is late, not lost. The load itself is shown
+  on the 🎤 button (§ Model load progress)
 
 ### On the host
 
@@ -107,6 +108,45 @@ accurate of the two on technical vocabulary.
   `whisper_model` (`large-v3-turbo`), `whisper_device` (`auto`), `whisper_compute_type` (`int8`),
   `whisper_cpu_threads` (`0` = half the CPUs), `whisper_beam_size` (`5`). Read when the worker starts, so
   a change needs a restart of AIC⚡DC
+
+### Model load progress
+
+**Built 2026-12-22.** A first load downloads ~1.6 GB and then loads it. The only sign of either was a
+toast that cleared after 3 s, and the user waited about a minute and a half without knowing why (that
+day, `model.bin` took ~90 s to arrive).
+
+- **The worker downloads, then loads**, as separate steps. It fetches the model through faster-whisper's
+  own `download_model` (same repository, files and cache) and hands `WhisperModel` the directory, so each
+  half of the wait has a name. It sends `{"event": "progress", "phase": "downloading", "done", "total"}` in
+  bytes, at most twice a second, then `{"event": "progress", "phase": "loading"}`
+- **The bytes come from huggingface_hub's progress bars.** The worker swaps faster-whisper's
+  `disabled_tqdm` global for a tqdm subclass that reports instead of drawing. The hub (1.x, with hf_xet)
+  keeps two byte bars:
+  - bytes written to disk, which move only as each file finishes but carry the exact total;
+  - bytes off the network, which move steadily.
+
+  The count is the larger of the two, measured against the disk total, and both bars are read live. While
+  the count equals the total nothing is sent. That happens at the start, before the large file has added
+  its size, and at the end, when `loading` follows. A faster-whisper or hub that does not work this way
+  downloads as before, without the bytes
+- **`is_available` carries the phase** while a load runs: `phase` (`starting` | `downloading` |
+  `loading`) and `elapsed` seconds, plus `downloaded` and `download_total` while downloading
+- **The page follows it once a second, for the whole page** (`speech-engine.js`,
+  `WHISPER_LOAD_CHANGED`), until the host stops saying `loading`. It starts from:
+  - the first `loading` answer, to `prepare` or `transcribe`;
+  - the status check on connect, when a load is already running (the page was reloaded mid-download, or
+    another browser started the load)
+- **The 🎤 button shows it** whenever Whisper is the engine in use, with dictation on or off:
+  - a label beside the mic: the percentage while downloading, otherwise `starting…` or `loading…`;
+  - a thin blue bar along the bottom of the button, sized to the download, or sliding while the size is
+    unknown;
+  - the same in words in the tooltip and accessible name ("Downloading the Whisper model
+    (large-v3-turbo), first use only: 640 MB of 1.6 GB (40%).").
+- **Toasts are for a download only, and only for someone dictating.** One appears when the download
+  starts, pointing at the button, and "Whisper is ready." appears when the load finishes. A model already
+  on disk loads in seconds, so the label is enough
+- **A load that fails while dictating stops dictation** and reports the host's reason ("Whisper could not
+  start: …"). Before, the button kept listening and the error appeared only after the next sentence
 
 ### What it does not do
 
@@ -157,6 +197,8 @@ A small indicator on the toggle button reflects recognition state:
 | Transcribing | Transcribing | Fast blue pulse — Whisper only: an utterance is with the host and its text has not come back. Shown over listening and inactive, not over speaking or standby |
 
 The listening and speaking transitions are driven by the recognition API's audio-start, speech-start, and speech-end events; standby is § Focus.
+
+While Whisper's model loads, the button also shows a progress label and bar beside the LED (§ Model load progress).
 
 ## Focus
 

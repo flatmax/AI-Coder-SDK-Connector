@@ -56,9 +56,13 @@ import { LitElement, css, html } from 'lit';
 import {
   ENGINE_WHISPER,
   SPEECH_ENGINE_CHANGED,
+  WHISPER_LOAD_CHANGED,
   browserRecognitionCtor,
+  describeWhisperLoad,
   dictationEngine,
   speechEngineEvents,
+  whisperLoad,
+  whisperLoadPercent,
 } from './speech-engine.js';
 import { speechLanguage } from './speech-language.js';
 import { WhisperRecognition } from './whisper-recognition.js';
@@ -113,6 +117,12 @@ export class SpeechToText extends LitElement {
      * two after the speech and a silent gap reads as lost words.
      */
     _pending: { type: Number, state: true },
+    /**
+     * The host's Whisper load while one runs (speech-engine.js
+     * `whisperLoad()`), else null. Shown on the button as a label
+     * and a bar, because the first load downloads ~1.6 GB.
+     */
+    _load: { attribute: false, state: true },
   };
 
   static styles = css`
@@ -123,6 +133,8 @@ export class SpeechToText extends LitElement {
       display: none;
     }
     .toggle {
+      position: relative;
+      overflow: hidden;
       background: transparent;
       border: 1px solid transparent;
       color: var(--text-secondary, #8b949e);
@@ -182,12 +194,37 @@ export class SpeechToText extends LitElement {
     .label {
       font-size: 0.75rem;
     }
+    .load-label {
+      font-size: 0.7rem;
+      font-variant-numeric: tabular-nums;
+      color: #58a6ff;
+    }
+    .load-bar {
+      position: absolute;
+      left: 0;
+      bottom: 0;
+      height: 2px;
+      background: #58a6ff;
+      transition: width 400ms ease;
+    }
+    .load-bar.indeterminate {
+      width: 30%;
+      animation: slide 1.4s ease-in-out infinite;
+    }
+    @keyframes slide {
+      from { transform: translateX(-100%); }
+      to { transform: translateX(340%); }
+    }
   `;
 
   constructor() {
     super();
     this._state = 'inactive';
     this._pending = 0;
+    this._load = null;
+    // Whether this button has said the model is downloading, during
+    // the load in progress; so it also says when it is ready.
+    this._announcedDownload = false;
     // The SpeechRecognition instance. Held across
     // restarts in continuous mode so session state
     // persists. Null when inactive.
@@ -207,6 +244,7 @@ export class SpeechToText extends LitElement {
     this._onVisibilityChange = this._onVisibilityChange.bind(this);
     this._onUserInput = this._onUserInput.bind(this);
     this._onEngineChanged = this._onEngineChanged.bind(this);
+    this._onWhisperLoad = this._onWhisperLoad.bind(this);
   }
 
   // ---------------------------------------------------------------
@@ -224,6 +262,8 @@ export class SpeechToText extends LitElement {
     // which is after this element connects; and the Settings tab
     // can change the engine while dictation runs.
     speechEngineEvents.addEventListener(SPEECH_ENGINE_CHANGED, this._onEngineChanged);
+    speechEngineEvents.addEventListener(WHISPER_LOAD_CHANGED, this._onWhisperLoad);
+    this._load = whisperLoad();
     window.addEventListener('focus', this._onWindowFocus);
     window.addEventListener('blur', this._onWindowBlur);
     document.addEventListener('visibilitychange', this._onVisibilityChange);
@@ -237,6 +277,7 @@ export class SpeechToText extends LitElement {
     // is removed mid-session (tab close, navigation,
     // test teardown).
     speechEngineEvents.removeEventListener(SPEECH_ENGINE_CHANGED, this._onEngineChanged);
+    speechEngineEvents.removeEventListener(WHISPER_LOAD_CHANGED, this._onWhisperLoad);
     window.removeEventListener('focus', this._onWindowFocus);
     window.removeEventListener('blur', this._onWindowBlur);
     document.removeEventListener('visibilitychange', this._onVisibilityChange);
@@ -341,6 +382,60 @@ export class SpeechToText extends LitElement {
   }
 
   /**
+   * The host's Whisper load moved on or ended (speech-engine.js
+   * WHISPER_LOAD_CHANGED). The button shows it whatever the toggle;
+   * a dictating user is also told, once, that the model is
+   * downloading — the one wait long enough to need explaining — and
+   * then that it is ready. A load that fails while dictating stops
+   * dictation: otherwise the button would sit there listening, and
+   * the user would learn only on their next sentence.
+   */
+  _onWhisperLoad(event) {
+    const { load = null, ready = false, error = '' } = event.detail || {};
+    this._load = load;
+    const dictating = this._active && dictationEngine() === ENGINE_WHISPER;
+    if (load) {
+      if (load.phase === 'downloading' && dictating && !this._announcedDownload) {
+        this._announcedDownload = true;
+        const model = load.model ? ` (${load.model})` : '';
+        this._notice(
+          `Downloading the Whisper model${model} to this machine — first use `
+          + 'only, and it can take a few minutes. The 🎤 button shows how far '
+          + 'it has got. What you say meanwhile is transcribed once it is ready.',
+        );
+      }
+      return;
+    }
+    const announced = this._announcedDownload;
+    this._announcedDownload = false;
+    if (error) {
+      if (!dictating) return;
+      this._active = false;
+      this._state = 'inactive';
+      this._stopRecognition();
+      this.dispatchEvent(
+        new CustomEvent('recognition-error', {
+          detail: { error: 'whisper-load', message: error },
+          bubbles: true,
+          composed: true,
+        }),
+      );
+      return;
+    }
+    if (ready && announced) this._notice('Whisper is ready.');
+  }
+
+  _notice(message) {
+    this.dispatchEvent(
+      new CustomEvent('dictation-notice', {
+        detail: { message },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+  }
+
+  /**
    * Whether this window may capture now: it has focus and
    * is not hidden. Visibility is checked as well as focus
    * because focus can be emulated (module docstring) and
@@ -431,24 +526,11 @@ export class SpeechToText extends LitElement {
     // of a dictation already running.
     const lang = speechLanguage();
     if (lang) rec.lang = lang;
-    // Whisper only: progress the browser engine has no use for.
+    // Whisper only: progress the browser engine has no use for. The
+    // model's load is followed page-wide instead (_onWhisperLoad).
     if ('ontranscribing' in rec) {
       rec.ontranscribing = (delta) => {
         this._pending = Math.max(0, this._pending + delta);
-      };
-      rec.onloading = ({ model } = {}) => {
-        this.dispatchEvent(
-          new CustomEvent('dictation-notice', {
-            detail: {
-              message:
-                `Loading the Whisper model${model ? ` (${model})` : ''} on the host — `
-                + 'the first use downloads it, which can take a few minutes. '
-                + 'What you say meanwhile is transcribed once it is ready.',
-            },
-            bubbles: true,
-            composed: true,
-          }),
-        );
       };
     }
     rec.onaudiostart = () => {
@@ -580,7 +662,6 @@ export class SpeechToText extends LitElement {
         if ('ontranscribing' in rec) rec.ontranscribing = null;
         this._pending = 0;
       }
-      if ('onloading' in rec) rec.onloading = null;
       rec.onerror = null;
       rec.onend = null;
       rec.stop();
@@ -607,6 +688,27 @@ export class SpeechToText extends LitElement {
     return this._state === 'inactive' ? '' : this._state;
   }
 
+  /**
+   * The load indicator: a label beside the mic (the percentage while
+   * downloading, else the phase) and a bar along the button's foot,
+   * sized to the download or sliding while the length is unknown.
+   */
+  _renderLoad(load) {
+    if (!load) return '';
+    const pct = whisperLoadPercent(load);
+    const label = pct !== null
+      ? `${pct}%`
+      : load.phase === 'loading' ? 'loading…' : 'starting…';
+    return html`
+      <span class="load-label">${label}</span>
+      <span
+        class="load-bar ${pct === null ? 'indeterminate' : ''}"
+        style=${pct === null ? '' : `width: ${pct}%`}
+        aria-hidden="true"
+      ></span>
+    `;
+  }
+
   render() {
     const standby = this._state === 'standby';
     // A click on this button resumes (by focusing the
@@ -620,9 +722,17 @@ export class SpeechToText extends LitElement {
       : this._active
         ? 'Stop dictation'
         : 'Start voice dictation';
-    const engine = dictationEngine() === ENGINE_WHISPER
+    const whisper = dictationEngine() === ENGINE_WHISPER;
+    const engine = whisper
       ? ' (Whisper, on this machine)'
       : ' (browser speech service)';
+    // Another engine in use: a load the host runs is not this button's.
+    const load = whisper ? this._load : null;
+    const loadText = load
+      ? ` ${describeWhisperLoad(load)}${this._active
+        ? ' What you say meanwhile is transcribed once it is ready.'
+        : ''}`
+      : '';
     return html`
       <button
         class="toggle ${standby
@@ -632,14 +742,14 @@ export class SpeechToText extends LitElement {
             : ''}"
         @click=${this.toggle}
         aria-pressed=${this._active}
-        aria-label=${title}
-        title=${title + engine}
+        aria-label=${title + loadText}
+        title=${title + engine + loadText}
       >
         <span
           class="led ${this._ledClass()}"
           aria-hidden="true"
         ></span>
-        🎤
+        🎤${this._renderLoad(load)}
       </button>
     `;
   }

@@ -114,6 +114,9 @@ export async function refreshWhisperStatus() {
       model: typeof state.model === 'string' ? state.model : '',
       reason: typeof state.reason === 'string' ? state.reason : '',
     });
+    // A load already running: this page was reloaded during one, or
+    // another browser started it.
+    if (state.loading) watchWhisperLoad(state);
   } catch (err) {
     console.warn('[speech] Transcriber.is_available failed', err);
     _setWhisper({ known: false });
@@ -126,9 +129,144 @@ export function _setWhisperStatusForTest(status) {
   _setWhisper(status);
 }
 
+// ---------------------------------------------------------------------------
+// Whisper model load progress
+// ---------------------------------------------------------------------------
+//
+// The first load downloads ~1.6 GB and then loads it, which is minutes on
+// some connections. The host reports what the load is doing in
+// `Transcriber.is_available` (src/aic_dc/transcriber.py § What the browser
+// is told while it loads); this follows it once a second while it runs,
+// for the whole page, so each dictation button reads one shared state.
+
+/**
+ * Fired on `speechEngineEvents` as a Whisper load progresses and when it
+ * ends. `detail.load` is the host's latest state while it runs; when it
+ * ends, `load` is null and `ready` or `error` say how (neither: unknown,
+ * as when the connection dropped).
+ */
+export const WHISPER_LOAD_CHANGED = 'whisper-load-changed';
+
+const _LOAD_POLL_MS = 1000;
+
+let _load = null;
+let _loadTimer = null;
+// Bumped whenever watching stops, so a poll already in flight is ignored.
+let _loadGen = 0;
+
+/** The running load's latest state from the host, or null. */
+export function whisperLoad() {
+  return _load ? { ..._load } : null;
+}
+
+/**
+ * Follow a load the host says is running (`state.loading`): fire
+ * WHISPER_LOAD_CHANGED now and after each poll until it ends. Called
+ * with every `loading` answer; while already watching it only updates.
+ */
+export function watchWhisperLoad(state) {
+  if (!state || !state.loading) return;
+  const starting = _load === null;
+  _load = { ...state };
+  _fireLoad({ load: whisperLoad() });
+  if (starting) {
+    const gen = ++_loadGen;
+    _loadTimer = setTimeout(() => _pollLoad(gen), _LOAD_POLL_MS);
+  }
+}
+
+async function _pollLoad(gen) {
+  _loadTimer = null;
+  const fn = SharedRpc.call && SharedRpc.call['Transcriber.is_available'];
+  let state = null;
+  if (typeof fn === 'function') {
+    try {
+      state = rpcExtract(await fn()) || {};
+    } catch (err) {
+      console.warn('[speech] Transcriber.is_available failed', err);
+    }
+  }
+  if (gen !== _loadGen) return;
+  if (state && state.loading) {
+    _load = { ...state };
+    _fireLoad({ load: whisperLoad() });
+    _loadTimer = setTimeout(() => _pollLoad(gen), _LOAD_POLL_MS);
+    return;
+  }
+  _endLoad(state ? {
+    ready: !!state.loaded,
+    error: typeof state.error === 'string' ? state.error : '',
+  } : {});
+}
+
+function _endLoad({ ready = false, error = '' } = {}) {
+  _loadGen += 1;
+  if (_loadTimer !== null) clearTimeout(_loadTimer);
+  _loadTimer = null;
+  if (_load === null) return;
+  _load = null;
+  _fireLoad({ load: null, ready, error });
+}
+
+function _fireLoad(detail) {
+  speechEngineEvents.dispatchEvent(new CustomEvent(WHISPER_LOAD_CHANGED, { detail }));
+}
+
+/** Test hook: forget any load being watched, firing nothing. */
+export function _resetWhisperLoadForTest() {
+  _loadGen += 1;
+  if (_loadTimer !== null) clearTimeout(_loadTimer);
+  _loadTimer = null;
+  _load = null;
+}
+
+/** Bytes as the hub sizes them, in decimal units: 640 MB, 1.6 GB. */
+export function formatBytes(n) {
+  const bytes = Number(n) || 0;
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+  if (bytes >= 1e6) return `${Math.round(bytes / 1e6)} MB`;
+  if (bytes >= 1e3) return `${Math.round(bytes / 1e3)} KB`;
+  return `${Math.max(0, Math.round(bytes))} B`;
+}
+
+/**
+ * How much of the model has downloaded, 0–99, or null when the load is
+ * not downloading or its size is unknown. Never 100: the host stops
+ * reporting bytes once they are all there, and says `loading` instead.
+ */
+export function whisperLoadPercent(load) {
+  if (!load || load.phase !== 'downloading') return null;
+  const total = Number(load.download_total) || 0;
+  if (total <= 0) return null;
+  const done = Math.max(0, Number(load.downloaded) || 0);
+  return Math.min(99, Math.floor((100 * done) / total));
+}
+
+/** One sentence on what a load is doing, for a tooltip. */
+export function describeWhisperLoad(load) {
+  if (!load) return '';
+  const model = load.model ? ` (${load.model})` : '';
+  const elapsed = Number(load.elapsed);
+  const sofar = Number.isFinite(elapsed) ? ` — ${Math.round(elapsed)} s so far` : '';
+  if (load.phase === 'downloading') {
+    const pct = whisperLoadPercent(load);
+    const amount = pct === null
+      ? sofar
+      : `: ${formatBytes(load.downloaded)} of ${formatBytes(load.download_total)} (${pct}%)`;
+    return `Downloading the Whisper model${model}, first use only${amount}.`;
+  }
+  if (load.phase === 'loading') {
+    return `Loading the Whisper model${model} into memory${sofar}.`;
+  }
+  return `Starting Whisper${model}${sofar}.`;
+}
+
 if (typeof window !== 'undefined') {
   SharedRpc.addEventListener('rpc-ready', () => { refreshWhisperStatus(); });
-  SharedRpc.addEventListener('rpc-disconnected', () => _setWhisper({ known: false }));
+  SharedRpc.addEventListener('rpc-disconnected', () => {
+    _setWhisper({ known: false });
+    _endLoad();
+  });
   if (SharedRpc.isReady) refreshWhisperStatus();
 }
 

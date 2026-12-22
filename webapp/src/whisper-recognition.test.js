@@ -11,12 +11,20 @@ import {
   ENGINE_BROWSER,
   ENGINE_WHISPER,
   SPEECH_ENGINE_KEY,
+  WHISPER_LOAD_CHANGED,
+  _resetWhisperLoadForTest,
   _setWhisperStatusForTest,
+  describeWhisperLoad,
   dictationEngine,
+  formatBytes,
   refreshWhisperStatus,
   setSpeechEngineChoice,
   speechEngineChoice,
+  speechEngineEvents,
   speechEngineFallbackReason,
+  watchWhisperLoad,
+  whisperLoad,
+  whisperLoadPercent,
   whisperStatus,
 } from './speech-engine.js';
 import {
@@ -329,9 +337,25 @@ afterEach(() => {
   try { localStorage.removeItem(SPEECH_ENGINE_KEY); } catch { /* none */ }
   try { localStorage.removeItem('aic-dc-speech-language'); } catch { /* none */ }
   _setWhisperStatusForTest({ known: false });
+  _resetWhisperLoadForTest();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
+
+/** Every WHISPER_LOAD_CHANGED detail from now until `stop()`. */
+function recordLoads() {
+  const details = [];
+  const on = (e) => details.push(e.detail);
+  speechEngineEvents.addEventListener(WHISPER_LOAD_CHANGED, on);
+  details.stop = () => speechEngineEvents.removeEventListener(WHISPER_LOAD_CHANGED, on);
+  return details;
+}
+
+const MODEL = 'large-v3-turbo';
+const DOWNLOADING = {
+  available: true, model: MODEL, loaded: false, loading: true,
+  phase: 'downloading', downloaded: 400e6, download_total: 1600e6, elapsed: 12,
+};
 
 // ---------------------------------------------------------------------------
 // WhisperRecognition
@@ -481,15 +505,14 @@ describe('WhisperRecognition', () => {
     expect(streams[0].tracks[0].stopped).toBe(true);
   });
 
-  it('retries while the model loads, and says so once', async () => {
+  it('retries while the model loads, and has the load followed', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout'] });
     transcriber.replies.push({ loading: true, model: 'large-v3-turbo' });
     transcriber.replies.push({ loading: true, model: 'large-v3-turbo' });
     transcriber.replies.push({ text: 'late but here' });
     const rec = new WhisperRecognition();
     const log = hooks(rec);
-    const loading = [];
-    rec.onloading = (s) => loading.push(s.model);
+    const loads = recordLoads();
     const pending = [];
     rec.ontranscribing = (d) => pending.push(d);
     rec.start();
@@ -500,9 +523,108 @@ describe('WhisperRecognition', () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(log).toContain('result:late but here');
     expect(transcriber.calls.length).toBe(3);
-    expect(loading).toEqual(['large-v3-turbo']);
+    // prepare's answer started the watch; the host's is_available, which
+    // here never says loading, ended it.
+    expect(loads[0].load.model).toBe('large-v3-turbo');
+    expect(loads.at(-1).load).toBe(null);
+    expect(whisperLoad()).toBe(null);
     expect(pending).toEqual([1, -1]);
+    loads.stop();
     rec.stop();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Whisper load progress (speech-engine.js)
+// ---------------------------------------------------------------------------
+
+describe('Whisper load progress', () => {
+  it('follows a load once a second until the host says it is ready', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const loads = recordLoads();
+    transcriber.available = DOWNLOADING;
+    watchWhisperLoad({ loading: true, phase: 'starting', model: MODEL });
+    expect(loads.map((d) => d.load.phase)).toEqual(['starting']);
+    watchWhisperLoad({ loading: true, phase: 'starting', model: MODEL });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(loads.map((d) => d.load.phase)).toEqual(['starting', 'starting', 'downloading']);
+    expect(whisperLoad().downloaded).toBe(400e6);
+    transcriber.available = { available: true, model: MODEL, loaded: true, loading: false };
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(loads.at(-1)).toEqual({ load: null, ready: true, error: '' });
+    expect(whisperLoad()).toBe(null);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(loads.length).toBe(4); // one poll at a time, and none after the end
+    loads.stop();
+  });
+
+  it('a failed load ends with the host\'s reason', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const loads = recordLoads();
+    transcriber.available = {
+      available: true, model: MODEL, loaded: false, loading: false,
+      error: 'RuntimeError: model not found',
+    };
+    watchWhisperLoad(DOWNLOADING);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(loads.at(-1)).toEqual({
+      load: null, ready: false, error: 'RuntimeError: model not found',
+    });
+    loads.stop();
+  });
+
+  it('a dropped connection ends it without an outcome', () => {
+    const loads = recordLoads();
+    watchWhisperLoad(DOWNLOADING);
+    SharedRpc.set(null);
+    expect(loads.at(-1)).toEqual({ load: null, ready: false, error: '' });
+    expect(whisperLoad()).toBe(null);
+    loads.stop();
+  });
+
+  it('a page loaded during a load picks it up', async () => {
+    transcriber.available = DOWNLOADING;
+    await refreshWhisperStatus();
+    expect(whisperLoad()).toMatchObject({ phase: 'downloading', model: MODEL });
+  });
+
+  it('ignores an answer that is not loading', () => {
+    watchWhisperLoad({ loading: false, loaded: true });
+    watchWhisperLoad(null);
+    expect(whisperLoad()).toBe(null);
+  });
+
+  it('formats sizes in decimal units', () => {
+    expect(formatBytes(0)).toBe('0 B');
+    expect(formatBytes(512)).toBe('512 B');
+    expect(formatBytes(462110)).toBe('462 KB');
+    expect(formatBytes(78203619)).toBe('78 MB');
+    expect(formatBytes(1617884929)).toBe('1.6 GB');
+  });
+
+  it('a percentage only while downloading a known size, and never 100', () => {
+    expect(whisperLoadPercent(DOWNLOADING)).toBe(25);
+    expect(whisperLoadPercent({ ...DOWNLOADING, downloaded: 1600e6 })).toBe(99);
+    expect(whisperLoadPercent({ ...DOWNLOADING, download_total: 0 })).toBe(null);
+    expect(whisperLoadPercent({ ...DOWNLOADING, phase: 'loading' })).toBe(null);
+    expect(whisperLoadPercent(null)).toBe(null);
+  });
+
+  it('describes each phase', () => {
+    expect(describeWhisperLoad(DOWNLOADING)).toBe(
+      'Downloading the Whisper model (large-v3-turbo), first use only: '
+      + '400 MB of 1.6 GB (25%).',
+    );
+    expect(describeWhisperLoad({ ...DOWNLOADING, download_total: 0 })).toBe(
+      'Downloading the Whisper model (large-v3-turbo), first use only — 12 s so far.',
+    );
+    expect(describeWhisperLoad({ model: MODEL, phase: 'loading', elapsed: 81.4 })).toBe(
+      'Loading the Whisper model (large-v3-turbo) into memory — 81 s so far.',
+    );
+    expect(describeWhisperLoad({ model: MODEL, loading: true })).toBe(
+      'Starting Whisper (large-v3-turbo).',
+    );
+    expect(describeWhisperLoad(null)).toBe('');
   });
 });
 
@@ -680,17 +802,108 @@ describe('SpeechToText on Whisper', () => {
     el.toggle();
   });
 
-  it('announces a model still loading', async () => {
-    transcriber.prepare.mockResolvedValue({ x: { loading: true, model: 'large-v3-turbo' } });
+  it('shows a download on the button, says so once, then that it is ready', async () => {
+    _setWhisperStatusForTest({ known: true, available: true });
+    await mount();
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    transcriber.prepare.mockResolvedValue({ x: DOWNLOADING });
+    transcriber.available = DOWNLOADING;
+    const notices = [];
+    el.addEventListener('dictation-notice', (e) => notices.push(e.detail.message));
+    const button = el.shadowRoot.querySelector('button');
+    const label = () => button.querySelector('.load-label')?.textContent ?? null;
+    const step = async (ms) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      await el.updateComplete;
+    };
+
+    el.toggle();
+    await step(0);
+    expect(label()).toBe('25%');
+    expect(button.querySelector('.load-bar').style.width).toBe('25%');
+    expect(button.title).toMatch(/400 MB of 1\.6 GB \(25%\)\. What you say meanwhile/);
+    expect(button.getAttribute('aria-label')).toMatch(/400 MB of 1\.6 GB/);
+
+    transcriber.available = { ...DOWNLOADING, downloaded: 800e6 };
+    await step(1000);
+    expect(label()).toBe('50%');
+    expect(notices.length).toBe(1);
+    expect(notices[0]).toMatch(/Downloading the Whisper model \(large-v3-turbo\)/);
+
+    transcriber.available = {
+      available: true, model: MODEL, loaded: false, loading: true,
+      phase: 'loading', elapsed: 80,
+    };
+    await step(1000);
+    expect(label()).toBe('loading…');
+    expect(button.querySelector('.load-bar').classList.contains('indeterminate')).toBe(true);
+    expect(button.title).toMatch(/into memory — 80 s so far/);
+
+    transcriber.available = { available: true, model: MODEL, loaded: true, loading: false };
+    await step(1000);
+    expect(label()).toBe(null);
+    expect(button.querySelector('.load-bar')).toBe(null);
+    expect(button.title).not.toMatch(/memory/);
+    expect(notices).toEqual([notices[0], 'Whisper is ready.']);
+    expect(el.active).toBe(true);
+    el.toggle();
+  });
+
+  it('a model already on disk loads without a notice', async () => {
+    _setWhisperStatusForTest({ known: true, available: true });
+    await mount();
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    transcriber.prepare.mockResolvedValue({
+      x: { available: true, model: MODEL, loading: true, phase: 'loading', elapsed: 1 },
+    });
+    transcriber.available = { available: true, model: MODEL, loaded: true, loading: false };
+    const notices = [];
+    el.addEventListener('dictation-notice', (e) => notices.push(e.detail.message));
+    el.toggle();
+    await vi.advanceTimersByTimeAsync(0);
+    await el.updateComplete;
+    expect(el.shadowRoot.querySelector('.load-label').textContent).toBe('loading…');
+    await vi.advanceTimersByTimeAsync(1000);
+    await el.updateComplete;
+    expect(el.shadowRoot.querySelector('.load-label')).toBe(null);
+    expect(notices).toEqual([]);
+    el.toggle();
+  });
+
+  it('shows a load while switched off, without telling anyone', async () => {
     _setWhisperStatusForTest({ known: true, available: true });
     await mount();
     const notices = [];
     el.addEventListener('dictation-notice', (e) => notices.push(e.detail.message));
+    watchWhisperLoad(DOWNLOADING);
+    await el.updateComplete;
+    const button = el.shadowRoot.querySelector('button');
+    expect(button.querySelector('.load-label').textContent).toBe('25%');
+    expect(button.title).not.toMatch(/What you say meanwhile/);
+    expect(notices).toEqual([]);
+  });
+
+  it('a model that fails to load stops dictation and says why', async () => {
+    _setWhisperStatusForTest({ known: true, available: true });
+    await mount();
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    transcriber.prepare.mockResolvedValue({ x: DOWNLOADING });
+    transcriber.available = {
+      available: true, model: MODEL, loaded: false, loading: false,
+      error: 'RuntimeError: model not found',
+    };
+    const errors = [];
+    el.addEventListener('recognition-error', (e) => errors.push(e.detail));
     el.toggle();
-    await flush();
-    expect(notices.length).toBe(1);
-    expect(notices[0]).toMatch(/large-v3-turbo/);
-    el.toggle();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(el.active).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(errors).toEqual([
+      { error: 'whisper-load', message: 'RuntimeError: model not found' },
+    ]);
+    expect(el.active).toBe(false);
+    expect(el._state).toBe('inactive');
+    expect(streams[0].tracks[0].stopped).toBe(true);
   });
 
   it('a host error stops dictation and reports the reason', async () => {
