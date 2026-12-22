@@ -260,7 +260,7 @@ class TestTheGateCanActuallyFail:
             assert claim["markers"], f"{name} has no marker"
             assert claim["establishes"], f"{name} says nothing about what it proves"
             assert claim["absence_means"], f"{name} says nothing about its absence"
-            assert claim["shape"] in ("literal", "code"), name
+            assert claim["shape"] == "literal", name
 
     def test_markers_are_long_enough_not_to_match_by_accident(self):
         """A short marker in a 300 MiB binary is a coin flip.
@@ -276,25 +276,21 @@ class TestTheGateCanActuallyFail:
                     "something unrelated in a 300 MiB binary."
                 )
 
-    def test_only_the_entrypoint_claim_leans_on_code(self):
-        """Prose survives minification; identifiers do not.
+    def test_no_claim_leans_on_code(self):
+        """Prose survives minification and compilation; code does neither.
 
-        Recorded as a test rather than a comment because the temptation
-        when a marker goes red is to replace it with the surrounding
-        minified code, which would go red again on the next release for no
-        reason. One code-shaped marker is a considered exception; a second
-        one needs the same argument made again.
+        Recorded as a test because the temptation when a marker goes red is
+        to replace it with the surrounding code. There was one such marker,
+        and CLI 2.1.355 removed its text without changing what it did.
         """
         code_shaped = sorted(
             name
             for name, claim in PREVIEW_CLAIMS.items()
-            if claim["shape"] == "code"
+            if claim["shape"] != "literal"
         )
-        assert code_shaped == ["entrypoint_exemption"], (
-            "cli_surface has grown a code-shaped marker beyond the one this "
-            f"file argues for: {code_shaped}. Anchor on the CLI's own prose "
-            "instead — a minifier renames identifiers and does not touch "
-            "string literals."
+        assert not code_shaped, (
+            f"cli_surface has grown a code-shaped marker: {code_shaped}. "
+            "Anchor on the CLI's own prose instead."
         )
 
 

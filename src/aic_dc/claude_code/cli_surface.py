@@ -34,13 +34,18 @@ asking about*).
 
 Why the markers are string literals
 -----------------------------------
-The binary is a minified bundle inside a native executable. Identifiers are
-generated — the branch that resolves the format reads ``if(i==="markdown"
-||i==="html")``, and ``i`` is whatever the minifier chose that day. String
-*literals* are not renamed, so every marker below is one: either English the
-CLI shows a model, or a variable name it reads from the environment. One
-claim is anchored on code instead and is marked ``shape: "code"``; its
-absence means "read the branch again", not "the contract broke".
+The binary is a minified bundle inside a native executable, and by 2.1.355
+most of it is compiled: the source text of the branch that resolves the
+format is no longer in the file at all. String *literals* survive both, so
+every marker below is one: either English the CLI shows a model, or a
+variable name it reads from the environment.
+
+A seventh claim used to be anchored on code, ``startsWith("sdk-")``: the
+branch that gives an SDK entrypoint no prompt block when the variable is
+unset. 2.1.355 took its text away and kept its behaviour. Captured from the
+requests both CLIs send (2.1.325 and 2.1.355, entrypoint ``sdk-py``): unset
+sends no block, ``markdown`` and ``html`` each send their own. No static
+read can say that any more, so it is recorded here rather than claimed.
 
 What this cannot do
 -------------------
@@ -66,15 +71,15 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-#: The CLI version the four claims below were read against, by hand, in the
+#: The CLI version the claims below were read against, by hand, in the
 #: sitting that produced them. Recorded so a failure can say "this held at
 #: X and does not at Y" rather than only "missing".
 #:
 #: Deliberately **not** something the gate compares against: a bump that
-#: leaves all four claims standing needs no action, and failing on the
+#: leaves every claim standing needs no action, and failing on the
 #: number alone would make every SDK release a red test with no defect
 #: behind it. The claims are the check; this is provenance.
-MEASURED_AGAINST = "2.1.229"
+MEASURED_AGAINST = "2.1.355"
 
 #: The values the CLI accepts for the format variable. Anything else is
 #: not an error — see :data:`PREVIEW_CLAIMS`' ``format_gate`` entry.
@@ -88,7 +93,7 @@ ACCEPTED_FORMATS = ("markdown", "html")
 SDK_ENTRYPOINT = "sdk-py"
 SDK_ENTRYPOINT_PREFIX = "sdk-"
 
-#: The four facts above, split into the seven markers that carry them —
+#: The four facts above, split into the six claims that carry them —
 #: each with what it establishes and what its absence would mean. Fact 3
 #: needs two claims (a block per format is what makes the variable a
 #: choice) and fact 4 needs two (the field, and the sentence that defers
@@ -125,7 +130,9 @@ PREVIEW_CLAIMS: dict[str, dict[str, Any]] = {
         "shape": "literal",
     },
     "format_is_a_choice": {
+        # Two spellings: 2.1.355 reworded the sentence and kept the block.
         "markers": (
+            "An option's preview must be a self-contained HTML fragment",
             "Preview content must be a self-contained HTML fragment",
         ),
         "establishes": "an html-specific block exists too, so the variable "
@@ -167,25 +174,6 @@ PREVIEW_CLAIMS: dict[str, dict[str, Any]] = {
         "build_answer_input would be sending a key the CLI ignores, which "
         "presents as a note that never reaches the model.",
         "shape": "literal",
-    },
-    "entrypoint_exemption": {
-        # Code-shaped, and the one claim here that a formatting change in
-        # the bundler could break on its own. `startsWith` is a built-in
-        # property name and "sdk-" is a literal, so neither is renamed;
-        # the quote style is the part that can move, hence three spellings.
-        "markers": (
-            'startsWith("sdk-")',
-            "startsWith('sdk-')",
-            "startsWith(`sdk-`)",
-        ),
-        "establishes": "the default-format branch exempts SDK entrypoints, "
-        "so with the variable unset an sdk-py session gets no block at all "
-        "— which is why 'unset' means 'nobody chose' rather than 'markdown'",
-        "absence_means": "read the branch before concluding anything: this "
-        "is the one marker here that is code rather than prose. If the "
-        "exemption is genuinely gone, unset now means the CLI's own default "
-        "and the env var becomes a preference rather than a decision.",
-        "shape": "code",
     },
 }
 
