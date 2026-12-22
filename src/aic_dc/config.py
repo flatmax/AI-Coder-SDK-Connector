@@ -750,6 +750,34 @@ class ConfigManager:
         }
 
     @property
+    def speech_config(self) -> dict[str, Any]:
+        """Whisper dictation section with defaults filled in.
+
+        Read by :class:`aic_dc.transcriber.Transcriber`
+        (``specs5/5-webapp/speech.md`` § Whisper). Per install rather than
+        per browser because it describes the host's hardware: which model
+        fits its CPU or GPU and memory. The model is read when it first
+        loads, so a change here needs a restart.
+        """
+        section = self.app_config.get("speech", {})
+        if not isinstance(section, dict):
+            section = {}
+
+        def _int(key: str, default: int) -> int:
+            try:
+                return int(section.get(key, default))
+            except (TypeError, ValueError):
+                return default
+
+        return {
+            "model": str(section.get("whisper_model") or "large-v3-turbo"),
+            "device": str(section.get("whisper_device") or "auto"),
+            "compute_type": str(section.get("whisper_compute_type") or "int8"),
+            "cpu_threads": _int("whisper_cpu_threads", 0),
+            "beam_size": max(1, _int("whisper_beam_size", 5)),
+        }
+
+    @property
     def doc_index_config(self) -> dict[str, Any]:
         """Document index section with defaults filled in.
 

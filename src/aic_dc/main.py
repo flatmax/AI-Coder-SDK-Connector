@@ -1081,6 +1081,13 @@ async def run(
         config, repo=repo, event_callback=event_callback,
     )
 
+    # Whisper dictation (specs5/5-webapp/speech.md § Whisper). Always
+    # registered, so the browser can ask whether it is available; the
+    # optional faster-whisper import and the model load both wait until
+    # someone dictates.
+    from aic_dc.transcriber import Transcriber
+    transcriber = Transcriber(config)
+
     # Claude Code engine — the whole conversation, as of phase 3.
     # This is the only chat service now; LLMService and src/aic_dc/llm/
     # are deleted.
@@ -1250,6 +1257,7 @@ async def run(
         repo._collab = collab_instance
         settings._collab = collab_instance
         doc_convert._collab = collab_instance
+        transcriber._collab = collab_instance
         claude_code_service._collab = collab_instance
         # Every mounted engine, not only the one that starts as master.
         # The localhost gate reads `_collab` to decide whether a caller is
@@ -1313,6 +1321,7 @@ async def run(
     server.add_service(repo)
     server.add_service(settings)
     server.add_service(doc_convert)
+    server.add_service(transcriber)
     server.add_service(engine_router, name=RPC_NAME)
 
     # Wire the post-write callback — every successful file
@@ -1432,6 +1441,10 @@ async def run(
     def _tear_down_and_exit(*_args: Any) -> None:
         _kill_vite(vite_process)
         _kill_cli_children()
+        # Would exit on its own once stdin closes, but only after finishing
+        # whatever it is transcribing.
+        from aic_dc.transcriber import kill_workers
+        kill_workers()
         _purge_resume_dirs()
         os._exit(0)
 

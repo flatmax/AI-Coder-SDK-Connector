@@ -108,7 +108,7 @@ The plan of record, phase by phase, is [`specs5/plan-ag/`](specs5/plan-ag/) — 
 - **Subagent tabs.** When the agent spawns a `Task`, its transcript appears as a read-only tab with a kill switch. There is no channel to speak into it — it is the agent's subagent, not yours.
 - **Full-text search** — two panels, matching files on the left and highlighted line context on the right, with regex / whole-word / case-sensitive modes and bidirectional scroll sync. Plus in-chat message search.
 - **2-D file navigation grid** — opened files arrange spatially; `Alt+Arrow` moves between them without a tab bar.
-- **Speech** — Web Speech API dictation into the chat input, and sentence-by-sentence read-aloud of assistant messages with a draggable floating transport.
+- **Speech** — dictation into the chat input, by local Whisper on your own machine (the `whisper` extra) or the browser's speech service, and sentence-by-sentence read-aloud of assistant messages with a draggable floating transport.
 - **KaTeX math** in chat (`$$…$$` and `$…$`), and live TeX preview for `.tex` files via make4ht with bidirectional scroll sync.
 - **Images** — paste a screenshot into chat and it goes into the transcript.
 - **Collaboration mode** — multiple browsers on one backend over LAN. The host is auto-admitted; later clients need explicit approval within 120 s. Non-localhost participants get a read-only view and cannot answer permission prompts.
@@ -267,6 +267,11 @@ uv sync --extra docs-enrich
 # Both
 uv sync --extra docs
 
+# Local Whisper dictation (faster-whisper) — small to install; the model
+# (large-v3-turbo, ~1.6 GB) downloads on first use. Without it the mic
+# uses the browser's speech service, which sends audio to Microsoft/Google.
+uv sync --extra whisper
+
 # The Antigravity SDK engine and its consultant tools — adds 135.2 MiB,
 # almost all of it the bundled localharness binary. Not needed for the
 # `agy` subscription transport.
@@ -334,6 +339,7 @@ The permission-mode and effort value sets are read from the SDK's own type alias
 | `doc_convert` | `enabled`, `extensions`, `max_source_size_mb` |
 | `doc_index` | `keyword_model`, `keywords_enabled`, `keywords_top_n`, `keywords_ngram_range`, `keywords_min_section_chars`, `keywords_min_score`, `keywords_diversity`, `keywords_tfidf_fallback_chars`, `keywords_max_doc_freq` |
 | `history` | `session_dir_warning_bytes`, `mirror_gap_tolerance` |
+| `speech` | `whisper_model` (`large-v3-turbo`), `whisper_device`, `whisper_compute_type`, `whisper_cpu_threads` (`0` = half the CPUs), `whisper_beam_size` — local Whisper dictation; read when the worker starts |
 | `engines` | `master` — `claude` (default), `antigravity` (the API-key transport) or `agy` (the subscription transport). Also switchable mid-run from the Settings tab; a name that did not mount falls back to `claude` with a warning |
 
 Full field reference: [specs5/1-foundation/configuration.md](specs5/1-foundation/configuration.md).

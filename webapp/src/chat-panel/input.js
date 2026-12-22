@@ -1199,10 +1199,25 @@ export function onRecognitionError(panel, event) {
     'service-not-allowed': 'Speech service unavailable',
     'audio-capture': 'No microphone detected',
     network: 'Speech recognition network error',
+    // Whisper (whisper-recognition.js): the host could not transcribe.
+    transcription: 'Whisper could not transcribe',
   };
-  const message =
-    messages[errorCode] || `Speech error: ${errorCode}`;
+  const base = messages[errorCode] || `Speech error: ${errorCode}`;
+  // Whisper's errors carry the host's reason, which is the useful part
+  // ("faster-whisper is not installed", "model not found").
+  const detail = event.detail?.message;
+  const message = detail ? `${base}: ${detail}` : base;
   panel._emitToast(message, 'warning');
+}
+
+/**
+ * Progress worth knowing from dictation that is not an error — today,
+ * that Whisper's model is still loading on the host, so a long first
+ * pause before any text appears is explained.
+ */
+export function onDictationNotice(panel, event) {
+  const message = event.detail?.message;
+  if (message) panel._emitToast(message, 'info');
 }
 
 // ---------------------------------------------------------------

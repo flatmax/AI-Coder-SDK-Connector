@@ -1,17 +1,123 @@
 # Speech
 
-Two independent, browser-native speech features, both built on the Web Speech API:
+Two independent speech features:
 
-- **Dictation (speech → text)** — continuous voice transcription into the chat textarea.
-- **Read Aloud (text → speech)** — reading any message's text back to the user, with a floating transport for play/pause, speed, and position.
+- **Dictation (speech → text)** — continuous voice transcription into the chat textarea, by local Whisper on the AIC-DC host (the default) or the browser's Web Speech recogniser (§ Dictation Engine).
+- **Read Aloud (text → speech)** — reading any message's text back to the user through the browser's speech synthesis, with a floating transport for play/pause, speed, and position.
 
-The two are unrelated at runtime (one captures audio, the other synthesises it) but share a browser-support philosophy: detect capability, hide the affordance when unsupported, never block text-only operation.
+The two are unrelated at runtime (one captures audio, the other synthesises it) but share a support philosophy: detect capability, hide the affordance when unsupported, never block text-only operation.
 
 ---
 
 # Dictation (Speech to Text)
 
-Continuous voice dictation using the browser's Web Speech API. A single toggle button starts and stops auto-transcribing mode. Transcribed text is inserted at the current cursor position in the chat textarea with automatic space separators, preserving any existing input.
+Continuous voice dictation. A single toggle button starts and stops auto-transcribing mode. Transcribed text is inserted at the current cursor position in the chat textarea with automatic space separators, preserving any existing input.
+
+## Dictation Engine
+
+**Built 2026-12-22.** Two recognisers behind the one mic button, chosen per browser in the Settings tab
+([`settings.md` § Dictation Engine](settings.md#dictation-engine)):
+
+| Engine | Where the audio goes | Needs |
+|---|---|---|
+| **Whisper** (default) | The machine serving AIC⚡DC, and nowhere else | The `[whisper]` extra on the host; a page allowed `getUserMedia` (localhost or https) |
+| **Browser** | The browser vendor's cloud recogniser — Microsoft's for Edge, Google's for Chrome | A browser with `SpeechRecognition` (Chromium-based) |
+
+Why it exists: the user did not want their dictation streamed to Microsoft's online service, which is what
+the Web Speech API does in Edge. Whisper keeps the audio on their own machine and is also the more
+accurate of the two on technical vocabulary.
+
+- **The choice is a preference; the engine in use is resolved.** `dictationEngine()` answers with the
+  chosen engine when it can run here, else the other, else none (mic hidden). Settings states both the
+  choice and what is in use, and why they differ when they do
+- **Per browser, in localStorage** (`aic-dc-speech-engine`), for the same reason as the speech
+  language: it is about the person at the microphone. A collaborator on plain http over the LAN cannot
+  record (`getUserMedia` needs a secure context) and gets the browser engine whatever they choose
+- **Whisper's availability is asked of the host** (`Transcriber.is_available`) on every RPC connect. Until
+  it answers, Whisper does not count as available — so the mic may appear a moment after the page
+- **A change applies at once**, including to a dictation already running: it moves onto the new engine
+  keeping anything already spoken
+- **Both engines are driven by the same component and lifecycle.** `WhisperRecognition` is shaped like
+  `SpeechRecognition`, so focus, standby, errors and cleanup below hold for either, with the differences
+  listed in § Whisper
+
+## Whisper
+
+**Built 2026-12-22.** `webapp/src/whisper-recognition.js` in the browser; `src/aic_dc/transcriber.py`
+(the `Transcriber` RPC service) and `src/aic_dc/whisper_worker.py` on the host.
+
+### In the browser
+
+- **The page records and segments.** Whisper transcribes finished clips; it does not stream. The page
+  opens the microphone (`getUserMedia`, with echo cancellation, noise suppression and auto gain), taps it
+  with an AudioWorklet (ScriptProcessor where there is none), and finds utterances by loudness
+- **Utterance detection** (`UtteranceDetector`): a 20 ms frame is speech when its RMS is over three times
+  the noise floor and over an absolute minimum. **The noise floor is the quietest frame of the last 3 s**:
+  speech has gaps between words that reach it, a fan or hum has none, so steady noise becomes the floor
+  rather than an utterance that never ends. 120 ms of speech starts an utterance, with 350 ms of pre-roll
+  kept so the first syllable survives; 800 ms of quiet ends it; under 300 ms of speech is dropped
+  (Whisper turns near-silence into "Thank you."); at 28 s it is cut and continued, since Whisper's window
+  is 30 s. Nothing counts as speech in the first 400 ms, while the floor is set
+- **Continuous.** One instance runs until stopped, firing a result per utterance; it never ends a cycle
+  itself, so the component's restart loop is idle. Restarting per utterance would reopen the microphone
+  each time and lose what is said meanwhile
+- **Sent as 16 kHz mono int16 PCM**, base64, one `Transcriber.transcribe(audio, language)` call per
+  utterance — box-filter resampled once per utterance, not per frame
+- **In speaking order.** Utterances are transcribed one at a time, so text lands in the order it was said
+- **The language** is the speech language read per utterance, region dropped (`en-AU` → `en`): Whisper
+  has no accent models. An unknown language is left to Whisper's detection
+- **Results arrive after the speech** — about 1–3 s for a sentence. While any are pending the LED pulses
+  blue (§ LED States), because a silent gap reads as lost words
+- **Switching off keeps the last sentence.** The browser engine drops the utterance in progress when the
+  toggle goes off; Whisper's results are by nature late, so the component keeps `onresult` attached
+  (`deliversAfterStop`) and the sentence just finished still lands
+- **Standby releases the microphone** — the browser's recording indicator goes out — and sends the
+  utterance in progress. Resuming reopens it
+- **A model still loading** answers `loading`; the page says so once in a toast and asks again every
+  1.5 s with the same audio, for up to 15 minutes. What is said during a first download is late, not lost
+
+### On the host
+
+- **An optional extra**: `pip install "aic-dc[whisper]"` (faster-whisper, which pulls CTranslate2 and
+  PyAV, not torch). Without it `is_available` says so and the browser engine is used. The probe is
+  `find_spec`, so the server never imports it
+- **The model loads on first use**, never at startup — `Transcriber.prepare` is called when dictation
+  is switched on, so the load overlaps the user starting to speak. `large-v3-turbo` (the default) is
+  ~1.6 GB downloaded once to the Hugging Face cache, then ~3 s to load
+- **In a worker process**, `python -m aic_dc.whisper_worker`, one JSON object per line over its
+  stdin/stdout. Why: `main.py` pins `OMP_NUM_THREADS` and the BLAS thread counts to 1 before anything
+  loads (the KeyBERT/OpenBLAS segfault fix), and CTranslate2 honours that cap whatever `cpu_threads` it is
+  given. Measured 2026-12-22, Intel Core Ultra X7 358H, `large-v3-turbo` int8, an 11 s clip: 11.3 s with
+  8 threads inside the capped environment and 11.9 s with 16; 4.0 s with 8 threads once uncapped
+  (beam 5: 4.4 s), and about 3.0 s through the service with Whisper's VAD trimming the clip. The worker is
+  started without the caps and with `OMP_NUM_THREADS` set to half the CPUs (8 beat 16 on that part). The
+  same boundary keeps the model's memory out of the server and a native crash out of the editor; a dead
+  worker is restarted by the next request
+- **Never waits past the browser's patience.** The browser abandons an RPC call at 75 s. A
+  `transcribe` call waits up to 45 s for a loading model and then answers `{loading: true}`; one
+  transcription over 60 s presumes the worker wedged, kills it, and reports an error
+- **Each utterance stands alone** (`condition_on_previous_text=False`, which is what stops Whisper
+  repeating a phrase forever) and is VAD-trimmed (`vad_filter=True`, which drops noise-only clips)
+- **Utterances over 60 s are refused**, checked on the encoded length before anything is decoded
+- **Not localhost-gated.** Transcribing changes nothing in the repo, and a participant's dictation costs
+  the host no more than their chat messages do
+- **Exits with the server**: on stdin closing, however the server died, and killed outright by the
+  shutdown handler, which leaves through `os._exit`
+- **Configured in `app.json`'s `speech` section**, per install because it describes the host's hardware:
+  `whisper_model` (`large-v3-turbo`), `whisper_device` (`auto`), `whisper_compute_type` (`int8`),
+  `whisper_cpu_threads` (`0` = half the CPUs), `whisper_beam_size` (`5`). Read when the worker starts, so
+  a change needs a restart of AIC⚡DC
+
+### What it does not do
+
+- **Two windows with emulated focus both transcribe.** Microphones are shared, so nothing like the Web
+  Speech `aborted` hand-over happens (§ Yielding the microphone); two visible windows that both believe
+  they have focus (chrome-devtools-mcp) both hear the user. Visibility still separates tabs of one window
+- **No interim text.** Words appear per utterance, after it ends
+- **Loudness, not a voice model, finds utterances.** Loud non-speech (music, a TV) starts utterances;
+  the host's VAD usually discards them, at the cost of a transcription each
+- **Not measured with a real microphone in this build** — the pipeline was verified end to end with a
+  recorded clip through the real server and the page's RPC connection, and the capture path against fakes
 
 ## Component Role
 
@@ -34,7 +140,7 @@ A dedicated component rendered inside the chat input area. Hosted by the chat pa
 
 - Continuous flag set to false (the auto-restart loop provides the continuous feel)
 - Interim results disabled — only final transcripts are emitted
-- Language is the speech language (§ Speech Language below), read afresh for every recognition cycle — so a change made while dictation runs lands on the next utterance
+- Language is the speech language (§ Speech Language below), read afresh for every recognition cycle — so a change made while dictation runs lands on the next utterance (for Whisper, read per utterance)
 
 Why not use the API's native continuous mode — it produces inconsistent silence handling across browsers; the explicit auto-restart loop gives more predictable behavior and lets the component detect speech boundaries reliably.
 
@@ -48,6 +154,7 @@ A small indicator on the toggle button reflects recognition state:
 | Listening | Listening | Pulsing accent color (waiting for speech) |
 | Speaking | Speaking | Solid accent color (speech detected) |
 | Standby | Standby | Hollow amber ring, and the button's red glow gives way to a dashed amber border (on, but not listening — whatever the reason, § Focus) |
+| Transcribing | Transcribing | Fast blue pulse — Whisper only: an utterance is with the host and its text has not come back. Shown over listening and inactive, not over speaking or standby |
 
 The listening and speaking transitions are driven by the recognition API's audio-start, speech-start, and speech-end events; standby is § Focus.
 
@@ -167,15 +274,15 @@ Speech component → transcript event { text }
 
 ## Error Handling
 
-- Recognition error — stop the session, dispatch an error event, revert LED to inactive
+- Recognition error — stop the session, dispatch an error event, revert LED to inactive. Whisper's errors carry the host's reason (`detail.message`), which the toast appends
 - Component disconnect — stop the recognition session cleanly to release the microphone
 - Persistent errors (network, permission denied) do not auto-retry; user must toggle again
 
 ## Browser Compatibility
 
-- Web Speech recognition is available only in Chromium-based browsers
-- If the recognition interface is not available on the window object, hide the toggle button
-- No fallback for unsupported browsers — text entry works as normal without dictation
+- Web Speech recognition is available only in Chromium-based browsers; Whisper works in any browser that can record (Firefox included) when the host has it
+- If neither engine can run (§ Dictation Engine), hide the toggle button
+- No fallback beyond the two engines — text entry works as normal without dictation
 
 ## Interaction with Chat Input
 
@@ -188,7 +295,8 @@ Speech component → transcript event { text }
 
 - First activation prompts the browser's microphone permission dialog (browser handles this, not the component)
 - Permission state is browser-managed; component reacts to permission-denied as a recognition error
-- No audio recording is done by the application — the recognition API handles audio capture locally and returns text
+- With the browser engine, the application records nothing — the recognition API captures the audio and sends it to the browser vendor's service
+- With Whisper, the page records each utterance and sends it to the AIC-DC host only; nothing is written to disk and nothing leaves that machine (apart from the one-time model download from Hugging Face)
 
 ---
 
@@ -349,6 +457,10 @@ than answering it.
 - Recognition errors always revert the LED to inactive state
 - Auto-restart loop only continues while the user has the toggle on — stops immediately when toggled off, and pauses in standby
 - Every recognition cycle uses the speech language as it is when the cycle starts — never a value captured when the toggle was pressed
+- The engine in use is always one that can run here; a choice that cannot is shown as not in use, with the reason
+- Whisper results are inserted in speaking order
+- With Whisper, standby and off release the microphone; no window holds it while not listening
+- A Whisper utterance spoken while the model loads is transcribed when it is ready, never silently dropped
 
 ### Read Aloud
 

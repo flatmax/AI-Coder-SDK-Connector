@@ -136,6 +136,7 @@ import {
   onNewSession,
   onOpenHistory,
   onRecognitionError,
+  onDictationNotice,
   onTranscript,
   send,
 } from './input.js';
@@ -329,6 +330,7 @@ export class ChatPanel extends RpcMixin(LitElement) {
     bindEventHandlers(this);
     this._onTranscript = (e) => onTranscript(this, e);
     this._onRecognitionError = (e) => onRecognitionError(this, e);
+    this._onDictationNotice = (e) => onDictationNotice(this, e);
     this._onHistoryClose = () => { this._historyOpen = false; };
     this._onHistorySessionLoaded = () => {
       this._historyOpen = false;

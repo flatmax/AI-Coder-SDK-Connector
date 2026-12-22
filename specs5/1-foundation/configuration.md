@@ -81,6 +81,7 @@ The consequences to preserve:
 `app.json`, a managed file with bundled defaults.
 
 - **Document conversion** — enabled flag, supported extensions, max source size
+- **Speech** — the local Whisper dictation model and how it runs: `whisper_model` (`large-v3-turbo`), `whisper_device` (`auto`), `whisper_compute_type` (`int8`), `whisper_cpu_threads` (`0`, meaning half the CPUs) and `whisper_beam_size` (`5`). Per install rather than per browser because it describes the host's hardware; the browser-side engine *choice* is per browser and not here ([`speech.md` § Whisper](../5-webapp/speech.md#whisper)). Read when the Whisper worker starts — the first dictation of a run — so a change needs a restart
 - **Document index** — keyword model name, enabled flag, top-N, n-gram range, min section chars, min score, diversity, TF-IDF fallback threshold, max document frequency
 - **Indexing** — the debounce interval for post-tool-call re-indexing, and the ceiling on how long an `aic-dc` tool call may wait for a pending flush
 - **Permissions** — `no_client_timeout_s`, the deadline armed when the *last* localhost client leaves and cancelled when one returns, and `presence_poll_s`, how often presence is re-sampled for the life of a waiting request. **There is no decision timeout, and adding one back is a decision to be argued rather than a default to be restored**: nothing accrues while a request waits — one blocked SDK control request is the whole cost — so a wall-clock limit protects no resource and does the one thing a permission dialog must not do, which is answer for the user. Stop is the escape hatch from a dialog nobody wants to answer. Whatever reads these keys must also keep the screen-reader milestones inside the window that exists; the coarse `[300, 60, 10]` list told a user they had five minutes to answer something expiring in thirty seconds. See [delivery § the timer that answered for the user](../plan/delivery.md#interlude--the-timer-that-answered-for-the-user-2026-08-17)
@@ -143,7 +144,7 @@ cannot read for text they did not write, and every accessor already falls back t
 the application starts either way.
 
 The merge is also why the accessors' in-code defaults matter. Every key in this file has its default
-in Python as well (`doc_convert_config`, `doc_index_config`, `_DISK_WARNING_BYTES`, `master` → Claude,
+in Python as well (`doc_convert_config`, `doc_index_config`, `speech_config`, `_DISK_WARNING_BYTES`, `master` → Claude,
 `enabled` → every engine), which is what makes the file *documentation of what can be set* rather than
 the source of the values. Promoting it to a user file instead would have been one line, and would have
 frozen every install-time literal in place forever, unreachable by any later default.

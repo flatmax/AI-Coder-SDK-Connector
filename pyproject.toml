@@ -134,6 +134,17 @@ docs = [
     "aic-dc[docs-convert,docs-enrich]",
 ]
 
+# Local Whisper dictation (specs5/5-webapp/speech.md § Whisper). Keeps
+# the user's audio on this machine instead of the browser vendor's cloud
+# recogniser. faster-whisper pulls CTranslate2 (~40 MB) and PyAV, not
+# torch. The model itself (large-v3-turbo by default, ~1.6 GB) is
+# downloaded to the Hugging Face cache the first time dictation is used,
+# not at install. Without this extra the mic button uses the browser's
+# recogniser, as it always did.
+whisper = [
+    "faster-whisper>=1.1",
+]
+
 # Developer tooling: test runner, linters.
 dev = [
     "pytest>=8.0",
