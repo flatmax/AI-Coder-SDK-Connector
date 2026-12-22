@@ -518,3 +518,35 @@ subagent would be lost.
 Tests: `TestNonSubagentTasks`. These cover the orphan dropped, the orphan latched, an orphaned agent kept,
 and the id shape at its edges (8 or 10 characters, upper case, an `a` prefix, a non-CLI id). Removing
 the id rule was caught.
+
+---
+
+**Stop cannot reach main while it follows up on a subagent's report.** Raised 2026-12-20 from a live
+session. The user saw the composer stay open, with a blue Send and a pulsing dot, while main worked
+on a subagent's hand-back. They asked whether sending then was really safe. Not fixed. Nothing has
+been measured yet.
+
+**Sending is safe, by design.** `_take_main` hands main to the new turn at once. The CLI merges the
+prompt into the reply already under way ([`3-engine/session.md`](3-engine/session.md) § overlapping
+turns). The parked turn gets the synthetic closing result. `renderSendButton` in
+[`rendering.js`](../webapp/src/chat-panel/rendering.js) and [`5-webapp/chat.md`](5-webapp/chat.md)
+§ *Main's reply is shown while it runs* both state this.
+
+**The gap is Stop.** `EngineSession.interrupt` looks only at `_active_turn` or `_live_wake()`.
+`_active_turn` is cleared at the turn's first result. `_live_wake()` covers only a wake turn before
+its first result. So once main follows up on a turn that is still waiting on background work, nothing
+can interrupt it. `cancel_streaming` answers `idle`, and the browser shows no Stop. That rule is honest
+about what the engine can do. The result is an inconsistency the user can see:
+
+- **A wake turn** shows Stop and holds the composer. This is a background Bash or Monitor waking main
+  after its turn has retired. The entry above calls this deliberate.
+- **A follow-up on a live turn's subagent** shows Send with a dot, and there is no way to stop it.
+
+**Open before building.** Two things are unknown:
+
+- What `client.interrupt()` does when main is mid-reply and a background subagent is still running.
+  Does it stop only main's generation, or does it also stop the subagent?
+- Where the interrupted reply's result would go. The drain watchdog waits on `active.done`, which a
+  settled turn has already set.
+
+Measure both with a probe before widening `interrupt` to `self._main` while `_main_open`.
