@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -125,6 +126,29 @@ _SUBAGENT_KEY_FIELDS = ("task_id", "agent_id", "tool_use_id")
 # task id below: `TaskProgressMessage` has no `task_type` field at all, so only
 # the first message of a bash task says what it is.
 _NON_SUBAGENT_TASK_TYPES = frozenset({"local_bash"})
+
+# A `local_bash` task id, by the CLI's own definition — for the one message
+# about a shell that reaches us with no `task_type` and no `task_started`
+# before it.
+#
+# Restart the server while a background command runs and the CLI process dies
+# with it. On `--resume` the new CLI finds the command in the transcript with
+# no completion record and reports it dead: a `task_notification` with
+# `status="stopped"` and the summary *"Orphaned by a previous Claude Code
+# process exit…"*, carrying `task_id` and `tool_use_id` but no `task_type`.
+# Its `task_started` went to the previous server, so the latch never saw it,
+# and the notification became a settled subagent tab holding nothing but its
+# own id (specs5/known-issues.md § *A server restart turns every background
+# command it kills into an empty subagent tab*). The summary cannot tell a
+# shell from an agent — the bulk text is the same for both.
+#
+# The id can. CLI 2.1.325 mints every task id from one table — `local_bash`
+# "b", `local_agent` "a", `local_workflow` "w", `monitor_mcp` "m", … — as the
+# prefix and eight base-36 characters, and validates its own ids against the
+# same rule. An agent's task id is its seventeen-character agent id instead,
+# so it cannot match. Like `_NON_SUBAGENT_TASK_TYPES` this is an observation
+# rather than a contract; unlike it, it needs no earlier message.
+_SHELL_TASK_ID = re.compile(r"b[0-9a-z]{8}")
 
 # The fields a subagent row accumulates across the four Task* messages.
 # `type` is deliberately absent: it names the *event*, and a snapshot row
@@ -583,6 +607,11 @@ class TurnTranslator:
             if events is not None:
                 return events
 
+        if subtype == "background_tasks_changed":
+            tasks = _background_tasks(data.get("tasks"))
+            if tasks is not None:
+                return [Event("backgroundTasks", {"tasks": tasks}, turn_scoped=False)]
+
         logger.debug("Generic system message subtype=%s", subtype)
         return [Event("systemEvent", {"subtype": subtype, "data": data})]
 
@@ -732,9 +761,42 @@ class TurnTranslator:
             "terminal": bool(status) and status in TERMINAL_TASK_STATUSES,
         }
         if self._is_not_a_subagent(payload):
-            return []
+            return self._background_launch(kind, payload)
         self._record_subagent(payload)
         return [Event("subagentEvent", payload)]
+
+    @staticmethod
+    def _background_launch(kind: str, payload: dict[str, Any]) -> list[Event]:
+        """Which tool call started a shell task — the one thing kept of it.
+
+        A shell task is not a subagent and gets no row or tab, but the
+        background-work chip needs to say *which command* is running, and the
+        CLI's ``background_tasks_changed`` entries name a task without the
+        call that started it. Only ``task_started`` carries that, as
+        ``tool_use_id``, and the call's card is where the command is written
+        down. The session folds this into the set and does not forward it
+        (``session.py`` § ``_fold_session_state``).
+
+        Only the start: every later message about the task is already known
+        by the time it arrives, or (an orphan) is about a command that is not
+        running.
+        """
+        task_id = payload.get("task_id")
+        tool_use_id = payload.get("tool_use_id")
+        if kind != "started" or not (
+            isinstance(task_id, str)
+            and task_id
+            and isinstance(tool_use_id, str)
+            and tool_use_id
+        ):
+            return []
+        return [
+            Event(
+                "backgroundTaskStarted",
+                {"task_id": task_id, "tool_use_id": tool_use_id},
+                turn_scoped=False,
+            )
+        ]
 
     @staticmethod
     def _task_key(payload: dict[str, Any]) -> str | None:
@@ -768,7 +830,10 @@ class TurnTranslator:
         the turn that started it has ended.
         """
         key = self._task_key(payload)
-        if payload.get("task_type") in _NON_SUBAGENT_TASK_TYPES:
+        task_id = payload.get("task_id")
+        if payload.get("task_type") in _NON_SUBAGENT_TASK_TYPES or (
+            isinstance(task_id, str) and _SHELL_TASK_ID.fullmatch(task_id)
+        ):
             if key is not None:
                 self._non_subagent_tasks.add(key)
             return True
@@ -1412,6 +1477,49 @@ def _iso_utc(epoch_seconds: float) -> str:
         return ""
 
 
+def _background_tasks(raw: Any) -> list[dict[str, Any]] | None:
+    """The entries of a ``background_tasks_changed`` snapshot, or None.
+
+    The CLI sends the whole set of work running in the background every time
+    it changes, ending with ``[]``. Measured on 2026-12-18 against CLI 2.1.325
+    (``scripts/probe_background_tasks.py``, ``scripts/probe_monitor_wake.py``):
+
+    - a ``Monitor`` and a ``run_in_background`` Bash command are both
+      ``task_type="local_bash"``, and nothing in the entry tells them apart;
+    - a background subagent is ``local_agent`` and adds ``subagent_type``;
+    - a subagent's own foreground Bash is *not* listed, although it emits a
+      ``task_started`` of its own.
+
+    Entries also carry a ``run_id``, which nothing here reads, and a
+    ``parent_task_id`` naming the subagent task that launched the work, absent
+    when main did — kept, because a command a subagent started is written down
+    in that subagent's tab rather than Main's. What no entry carries is the
+    tool call that started the work; the session adds it
+    (``backgroundTaskStarted``). A payload with no list returns None rather
+    than ``[]``: an unreadable snapshot is not evidence that the work stopped.
+    """
+    if not isinstance(raw, list):
+        return None
+
+    def text(value: Any) -> str | None:
+        return value if isinstance(value, str) and value else None
+
+    tasks: list[dict[str, Any]] = []
+    for entry in raw:
+        if not isinstance(entry, dict) or text(entry.get("task_id")) is None:
+            continue
+        tasks.append(
+            {
+                "task_id": entry["task_id"],
+                "task_type": text(entry.get("task_type")),
+                "description": text(entry.get("description")),
+                "subagent_type": text(entry.get("subagent_type")),
+                "parent_task_id": text(entry.get("parent_task_id")),
+            }
+        )
+    return tasks
+
+
 def _stream_kind(content_block_type: str) -> str:
     """Map a streaming ``content_block.type`` to a rendered block kind."""
     if content_block_type == "thinking":
@@ -1475,22 +1583,34 @@ def flatten_tool_result(content: Any) -> str:
     Public because history rendering flattens the same shape read back off
     disk. Two implementations of this would show a user a different preview
     for a live result and for the same result reopened tomorrow.
+
+    An image becomes ``[image]``, not its JSON. Dumped, a ``Read`` of a
+    picture was a wall of base64 cut off at the preview limit, which shows
+    nobody anything. The picture itself reaches the card by pointer
+    (``history.tool_result_image_refs``).
     """
     if content is None:
         return ""
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        parts = []
-        for item in content:
-            if isinstance(item, dict):
-                parts.append(item.get("text") or json.dumps(item, default=str))
-            else:
-                parts.append(str(item))
-        return "\n".join(parts)
+        return "\n".join(_flatten_part(item) for item in content)
     if isinstance(content, dict):
-        return content.get("text") or json.dumps(content, default=str)
+        return _flatten_part(content)
     return str(content)
+
+
+def _flatten_part(item: Any) -> str:
+    """One item of a tool result's content, as preview text."""
+    if not isinstance(item, dict):
+        return str(item)
+    if item.get("type") == "image":
+        return IMAGE_PLACEHOLDER
+    return item.get("text") or json.dumps(item, default=str)
+
+
+IMAGE_PLACEHOLDER = "[image]"
+"""What an image in a tool result reads as in the card's text preview."""
 
 
 def files_written_by(tool_name: str, tool_input: dict[str, Any] | None) -> list[str]:

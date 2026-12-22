@@ -1229,7 +1229,11 @@ class AntigravityService:
         return label
 
     async def history_image(
-        self, session_id: str, entry_uuid: str, block: int
+        self,
+        session_id: str,
+        entry_uuid: str,
+        block: int,
+        item: int | None = None,
     ) -> dict[str, Any]:
         """One image out of a past prompt, as a data URI.
 
@@ -1256,6 +1260,7 @@ class AntigravityService:
                 str(self._repo_root),
                 entry_uuid=entry_uuid,
                 block=int(block),
+                item=None if item is None else int(item),
             )
         except history.ImageUnavailable as exc:
             return {"error": str(exc)}

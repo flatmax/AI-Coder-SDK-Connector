@@ -492,6 +492,82 @@ export const STYLES = css`
     outline: 2px solid rgba(240, 246, 252, 0.4);
     outline-offset: 1px;
   }
+  /* What the engine is running in the background — background-tasks.js.
+   * Sits after the dots in the same strip, because a monitor is as much
+   * "conversation status" as a streaming tab. Its own line-height: the
+   * strip's is 0 so the dots take no more room than they need, and the
+   * chip is kept about as short so the input area barely moves when it
+   * appears. The pulse is the cyan LED's, for the same meaning: live. */
+  .bg-tasks {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    max-width: 24rem;
+    margin-left: 0.3rem;
+    padding: 1px 0.45rem;
+    border: 1px solid rgba(79, 195, 247, 0.35);
+    border-radius: 0.6rem;
+    font-size: 0.7rem;
+    line-height: 12px;
+    color: var(--text-secondary, #8b949e);
+    background: none;
+    font-family: inherit;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .bg-tasks:not(.unreachable):hover,
+  .bg-tasks[aria-expanded='true'] {
+    border-color: rgba(79, 195, 247, 0.7);
+    color: var(--text-primary, #c9d1d9);
+  }
+  /* Nothing to open: the card was not seen by this page, or the agent's tab
+   * is gone. Still a button, so the tooltip and the list stay reachable. */
+  .bg-tasks.unreachable,
+  .bg-tasks-item.unreachable {
+    cursor: default;
+    opacity: 0.7;
+  }
+  .bg-tasks-dot {
+    flex-shrink: 0;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #4fc3f7;
+    animation: led-pulse 1.2s ease-in-out infinite;
+  }
+  .bg-tasks-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* The expanded chip: a line of its own under the dots (flex-basis 100% in
+   * the wrapping strip), not a popover, so nothing above can clip it. */
+  .bg-tasks-list {
+    flex-basis: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding: 2px 0;
+    line-height: normal;
+  }
+  .bg-tasks-item {
+    max-width: 32rem;
+    padding: 1px 0.5rem;
+    border: 1px solid transparent;
+    border-radius: 0.5rem;
+    background: none;
+    color: var(--text-secondary, #8b949e);
+    font: inherit;
+    font-size: 0.7rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .bg-tasks-item:not(.unreachable):hover {
+    border-color: rgba(79, 195, 247, 0.5);
+    color: var(--text-primary, #c9d1d9);
+  }
 
   .messages-wrapper {
     flex: 1;
@@ -2898,6 +2974,22 @@ export const STYLES = css`
   .tool-image {
     width: 160px;
     height: 160px;
+  }
+  /* The pictures a tool answered with (a Read of an image, a
+   * screenshot), in the card's open body under its result text. The
+   * body has its own background, so the strip's is not repeated. */
+  .tool-result-images {
+    background: transparent;
+  }
+  /* A card whose tool answered with a picture previews it while its
+   * summary is hovered. Marked the way an image path in a message is. */
+  .tool-summary.has-image-peek {
+    text-decoration: underline dotted;
+    text-underline-offset: 2px;
+    cursor: zoom-in;
+  }
+  .tool-summary.has-image-peek:hover {
+    text-decoration-style: solid;
   }
   /* The pictures a subagent wrote, shown while its row is hovered
    * (showImagePeek in tool-images.js). Placed in .messages-wrapper with

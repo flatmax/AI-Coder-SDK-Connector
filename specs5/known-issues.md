@@ -315,3 +315,206 @@ panel's note says "Stored in this browser only". The reason for keeping it out o
 a collaborator's accent is not the host's. A cookie is the smallest candidate, since cookies on
 `localhost` are not separated by port; nothing has been tried. Every other `localStorage` key in the
 webapp has the same scope, and none of them has been checked for whether that matters.
+
+---
+
+**Main's reply to a `Monitor` event, or to any other wake-up that comes after a turn has finished, is
+never drawn live.** Found 2026-12-17 by reading the code, after the user asked why they had never
+seen a Monitor event reach the UI. ✅ *Fixed the same day, under unit tests only — see* **What
+changed** *at the end. Left in the inbox until a restarted server shows a Monitor reply streaming
+live, which nothing here has watched yet.*
+
+**Observed.** RAMPlatter session `e816976c`, 2026-12-17 09:20–09:40Z, with no user prompt in that time.
+The CLI woke main four times while the app was idle:
+
+- 09:23:26: monitor `b9o8mkptw` event. Reply: "Count-exactness passes…".
+- 09:24:09: monitor `bn48pd0w2` expiry notice. One-line reply.
+- 09:25:14: `run_in_background` Bash `b8mg3q6x2` exit. Reply: **9 tool calls over 1m 22s**, including
+  `sed -i` edits to `specs/NOTES.md` and `FPGA/README.md`, ending in a question asking the user to
+  approve a design amendment.
+- 09:40:18: expiry notice for `b9o8mkptw`.
+
+The user saw none of it live. After a browser refresh, all four appear in order, each as a SYSTEM
+note ("Monitor event: …", "Background command … completed (exit code 0)") followed by an ASSISTANT
+message with its own footer. Checked in the refreshed page through Chrome DevTools. So the
+background-Bash case below is confirmed as well, and so is the worst version of the gap: file edits and
+a question that waits on the user, all invisible until a reload.
+
+**The CLI side works.** RAMPlatter session `e816976c`, 08:57:30Z: Monitor `bn48pd0w2` fired, the CLI
+queued `<task-notification>…<summary>Monitor event: "pacer reruns…"</summary><event>run 1:0:0 rc 0: 1
+PASS, 0 errors</event>`, wrote it as a `user` entry with `origin: {kind: "task-notification", producer:
+"session-task"}`, and main replied six seconds later with a Bash call and "Run 1 (full) passes…". The
+user's next message, at 09:01, was "continue". That fits the reply never having been shown, but does not
+prove it.
+
+**The app drops it in the browser.** The chain:
+
+1. A Monitor (like a backgrounded Bash, and with the same `b…` task-id prefix) is not a
+   `DEFERRING_TASK_TYPES` task, so `ActiveTurn.note_task_flight` never adds it to `tasks_in_flight`.
+   (`_is_not_a_subagent` also drops its `Task*` messages if it arrives as `local_bash`. Its actual
+   `task_type` has not been captured.) The turn's result therefore carries `background_tasks: []`, and
+   `EngineSession._complete` retires the turn.
+2. In the browser, `onStreamComplete` with an empty `background_tasks` calls `resetTurnBlocks` and sets
+   `currentRequestId = null`. The turn is not parked either: `parkBackgroundTurn` only runs on the next
+   send, and only for a tab that still has a `currentRequestId`.
+3. The event fires and the CLI wakes main. The drain (`_drain_background`) reads the reply, and
+   `_route` gives main's unkeyed speech to `self._main`, which `_retire` leaves pointing at the
+   retired turn. The events go out under the **old request id**, followed by a `streamComplete` with
+   `continuation: true, background_finished: true`.
+4. Every live handler in `chat-panel/streaming.js` starts with `liveOwner(panel, requestId)`. No tab
+   owns that id and no parked turn holds it, so every chunk and tool event is dropped.
+   `settleBackgroundTurn` finds nothing for the continuation result and returns.
+
+The work happens (tools run, files change, the cost is spent), but nothing appears until a reload.
+On reload, `history._task_notification_card` draws the wake-up as a system note and the reply after it.
+An event that fires **while a turn is streaming** does show up, because the CLI folds it into that turn.
+
+**The same gap, confirmed above:** a `run_in_background` Bash command that finishes after the turn has
+settled. Monitor expiry notices are wake-ups too. The design in `specs5/3-engine/session.md` § *A result message ends a turn* and in
+`noteFollowUp` only ever pictured background *subagents*, which keep the turn alive through
+`background_tasks`. No spec mentions `Monitor`.
+
+**The stream, measured.** `scripts/probe_monitor_wake.py` drives the bundled CLI (2.1.325) with the
+app's streaming options and prints what arrives between turns. A Monitor is `task_type: local_bash`. Its
+event wakes main as a fresh `init`, a `requesting` status, the reply and a result, with **no** task
+notification and nothing naming the monitor. A backgrounded Bash command is announced first: a
+`TaskNotificationMessage` whose `summary` is the CLI's own sentence (`Background command "…" completed
+(exit code 0)`). The WebSocket frames were not captured; with the routing above, nothing else could
+have happened to them.
+
+**What changed.** Main's reply to a wake-up that nobody's turn is waiting on is now a turn of its own
+(`EngineSession._open_wake_turn`). When main speaks unprompted and the turn it last spoke for has
+retired, the session:
+
+- mints a `wake-…` request id;
+- starts the cost anchor there;
+- broadcasts `wakeTurnStarted` ahead of the reply's first event. It carries the notification's
+  `summary` when there was one, and `null` for a Monitor.
+
+The browser (`onWakeTurnStarted`) adds a `🤖` system note, then adopts the request into `main` the way
+it adopts a peer's turn. So the live view has the shape a reload shows. A turn still following a
+background subagent keeps its follow-ups as before.
+
+The edges:
+
+- **Stop** reaches the wake turn.
+- **Dialogs** raised during it are attributed to it.
+- **A reconnect** replays it from `active_streams()`.
+- **A prompt or peer turn mid-reply** closes it with what it drew. The CLI folds the prompt into
+  that reply.
+- **A stream that ends, a disconnect, or an expired Stop watchdog** closes it with an error footer, so
+  no spinner is left.
+- **The service** runs the permission sweep and `postResponseComplete` at its first result, as
+  `_run_turn` does for a user turn.
+
+Tests: `TestWakeTurns` (session), `TestWakeTurnHousekeeping` (service) and
+`chat-panel/wake-turn.test.js`.
+
+One behaviour is new and deliberate: while main answers a wake-up, the composer is held like any running
+turn, and Stop ends the reply.
+
+---
+
+**Nothing shows that background work is running.** Reported 2026-12-18 from a live session, after main
+had said a run was going on as a background job: *"apparently the system is monitoring in the background
+but there's no indicator to me".* ✅ *Fixed the same day. The chip has been seen arriving live, in the user's
+screenshot after a restart. Left in the inbox until it is also seen leaving when a real `Monitor`
+ends.*
+
+**The CLI already reported it; the app dropped it.** CLI 2.1.325 sends
+`SystemMessage(subtype="background_tasks_changed", data={"tasks": [...]})`, which is the whole set again
+every time it changes. The translator had no branch for that subtype, so it went to the generic
+`systemEvent` channel, and nothing there draws it. The turn that started the work had settled, so the
+next thing the user saw was main replying to something they had not asked. That is the gap the entry
+above closed for the reply, but not for the wait before it.
+
+**Measured** 2026-12-18 with [`probe_background_tasks.py`](../scripts/probe_background_tasks.py)
+(haiku, one background `Bash` and one background `Task`):
+
+- A `run_in_background` command is `task_type: "local_bash"`. A Monitor's `TaskStartedMessage` was
+  measured as `local_bash` the day before (entry above). No field in the entry tells the two apart.
+- A background subagent is `local_agent`, with `subagent_type`.
+- The subagent's own foreground `Bash` (`owned_by_subagent`, not backgrounded) is **not** listed.
+- The snapshot arrives before the matching `TaskStartedMessage`. A smaller one follows each
+  `TaskNotificationMessage`, and the last is `[]`. That last one arrives between turns, which the
+  always-on drain forwards.
+
+**What changed.** The snapshot is its own session-wide event, `backgroundTasks {tasks}`
+([`messages.py`](../src/aic_dc/claude_code/messages.py) `_background_tasks`). Each entry is
+`task_id`, `task_type`, `description` and `subagent_type`. A payload that isn't a list stays a generic
+`systemEvent` rather than being read as "nothing runs". The session keeps the last set (`background_tasks`)
+and `get_current_state` serves it, because a Monitor on a quiet log can go hours without a push that a
+reload would otherwise need. The set is cleared on `disconnect`, on a new CLI process
+(`_forget_turns`) and on a lost engine. Background commands are children of the process, so all
+three end them without the CLI saying so.
+
+In the browser, a chip at the end of the LED row ([`background-tasks.js`](../webapp/src/chat-panel/background-tasks.js))
+shows "1 running in background: <description>", or a count for several. Its tooltip lists each task as a
+command or a `<type>` agent and says main wakes when one reports. Both a Monitor and a backgrounded
+command show as "command", the one word true of each. A lost engine or a session swap clears the chip;
+a push with no list leaves it alone.
+
+**What the chip opens** (added the same day, after the user asked what the work was *doing*). A command
+opens the `Bash` or `Monitor` card that started it, centred and briefly ringed, and that card's header
+is the command. If a subagent started the command (`parent_task_id`), the card is in that subagent's tab.
+An agent opens its own tab. With several running, a click expands the chip into one button per task, on
+a line of its own in the strip. An entry with nowhere to go stays a button but does nothing: an agent
+with no tab, or a command whose call isn't known yet.
+
+The snapshot carries no `tool_use_id`, and it arrives *before* the `TaskStartedMessage` that does. So
+the translator turns a shell's start into `backgroundTaskStarted {task_id, tool_use_id}`. The session
+folds that into its set and re-sends the set, and never forwards the start itself
+([`session.py`](../src/aic_dc/claude_code/session.py) `_with_launches`). An entry is briefly
+`tool_use_id: null` in between. The card's `data-block-id` is the `tool_use_id`, both live and in
+history.
+
+Tests:
+
+- `TestSystemMessages` (four `background` tests) and `TestBackgroundTasks` (session). Each of the
+  session's three clears was mutated out and caught.
+- The service snapshot-key test.
+- `chat-panel/background-tasks.test.js`, including § opening what a task is doing. Seven mutations
+  of the browser side were each caught: no tab switch, no scroll, the list never closing, the engine-loss
+  path skipping the setter, `parent_task_id` ignored, an unjoined command going to Main, and no toggle.
+
+---
+
+**A server restart turns every background command it kills into an empty subagent tab.** Found
+2026-12-18 from a live session. Right after the restart that brought in the chip above, the user saw
+two tabs, `1 b80gkh90n` and `2 bm12qo9en`, each holding only `🤖 <id>`. They asked what the tabs were
+doing. **Neither was doing anything.** The panel state (Chrome DevTools) showed both as
+`status: "stopped"`, `task_type: null`, `description: ""`, with the summary *"Orphaned by a previous
+Claude Code process exit and reported in an aggregate summary."* The one command still running,
+`b9jwi8ri1`, was correctly in the chip and had no tab. ✅ *Fixed the same day, under unit tests. Seeing
+it live needs a restart that kills a running background command.*
+
+**Cause.** The restart killed the old CLI process along with its background shells. On `--resume` the
+new CLI rebuilds them from the transcript (2.1.325, `Mi` near `"Orphaned by a previous…"` in the bundled
+binary). It reports each one through `Qa`, a `task_notification` that carries `task_id`, `run_id`,
+`tool_use_id`, `status`, `output_file` and `summary`, but **no `task_type`**. `_is_not_a_subagent`
+recognises a shell only by the `local_bash` type on its `TaskStartedMessage`. That start message went to
+the previous server, and its latch died with it, so the notification passed as a subagent and became a
+settled amber tab with nothing to show.
+
+**What could recognise it.** The summary can't: the bulk text is the same for orphaned shells, agents
+and workflows. The id can. The CLI mints task ids from a fixed table (`local_bash:"b"`,
+`local_agent:"a"`, `local_workflow:"w"`, `monitor_mcp:"m"`, …) as the prefix plus 8 base-36 characters.
+It validates its own ids with that rule (`q$(type, id)`: length 9, prefix, base-36 tail). So
+`^b[0-9a-z]{8}$` is a `local_bash` id by the CLI's own definition. That is still an observation rather
+than a contract, the same standing as `_NON_SUBAGENT_TASK_TYPES`. Every live id seen so far fits:
+`b80gkh90n`, `bm12qo9en`, `b9jwi8ri1`, and Monitors `b9o8mkptw` and `bn48pd0w2`. An agent's task id is
+its 17-character agent id, for example `a9f1085e1adebc349`.
+
+**Decision.** The user was asked whether to drop these orphans the way the latch drops a live shell, or
+to give background commands tabs of their own. They chose to drop them, and to have the chip open the
+card a command was started from instead (entry above, § What the chip opens).
+
+**What changed.** `_is_not_a_subagent` also reads a task id matching `^b[0-9a-z]{8}$` as a shell, and
+latches it like a typed one ([`messages.py`](../src/aic_dc/claude_code/messages.py) `_SHELL_TASK_ID`).
+An orphaned *agent* still reports, because its id is not that shape. The rule only ever drops a task.
+If the CLI changes its id scheme, a shell would come back as an empty tab, the symptom above. No
+subagent would be lost.
+
+Tests: `TestNonSubagentTasks`. These cover the orphan dropped, the orphan latched, an orphaned agent kept,
+and the id shape at its edges (8 or 10 characters, upper case, an `a` prefix, a non-CLI id). Removing
+the id rule was caught.

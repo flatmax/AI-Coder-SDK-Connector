@@ -173,6 +173,29 @@ describe('AppShell events and toasts', () => {
       window.removeEventListener('user-message-images', listener);
     });
 
+    it('toolResultImages carries the request id and the pointers', () => {
+      // Pictures a tool answered with. Like `userMessageImages`, they need
+      // the transcript entry, which is written after `toolResult` went out.
+      const shell = mountShell();
+      const listener = vi.fn();
+      window.addEventListener('tool-result-images', listener);
+      const data = {
+        image_refs: [
+          {
+            session_id: 's1',
+            entry_uuid: 'u2',
+            block: 0,
+            item: 0,
+            media_type: 'image/png',
+            tool_use_id: 'toolu_1',
+          },
+        ],
+      };
+      shell.toolResultImages('req-1', data);
+      expect(listener.mock.calls[0][0].detail).toEqual({ requestId: 'req-1', data });
+      window.removeEventListener('tool-result-images', listener);
+    });
+
     it('permissionDeadline dispatches a session-wide window event', () => {
       // Its own event rather than a re-sent `permissionRequest`: the dialog
       // on screen is updated in place, because rebuilding it would restart
@@ -277,6 +300,7 @@ describe('AppShell events and toasts', () => {
       expect(shell.streamComplete('r', {})).toBe(true);
       expect(shell.sessionDeleted({ session_id: 's1' })).toBe(true);
       expect(shell.userMessageImages('r', { image_refs: [] })).toBe(true);
+      expect(shell.toolResultImages('r', { image_refs: [] })).toBe(true);
     });
   });
 

@@ -41,12 +41,48 @@ export function imageRefsOf(msg) {
 
 /**
  * Cache key for one image pointer, or '' if it names nothing fetchable.
- * Keyed on the pointer's own three fields rather than on the session being
+ * Keyed on the pointer's own fields rather than on the session being
  * viewed, so the cache survives switching away and back.
+ *
+ * A pointer into a tool result carries a fourth, `item`: the image's place
+ * in the result's own content list (`history.tool_result_image_refs`). A
+ * prompt's pointer has none, and its key is unchanged.
  */
 export function imageRefKey(ref) {
   if (!ref || !ref.session_id || !ref.entry_uuid) return '';
-  return `${ref.session_id}|${ref.entry_uuid}|${ref.block ?? 0}`;
+  const key = `${ref.session_id}|${ref.entry_uuid}|${ref.block ?? 0}`;
+  return Number.isInteger(ref.item) ? `${key}|${ref.item}` : key;
+}
+
+/**
+ * Fetch one pointer's bytes: `{dataUri}`, or `{error}` saying why not.
+ *
+ * Never throws. `item` is sent only when the pointer has one, so a prompt's
+ * pointer makes the same three-argument call it always has.
+ *
+ * @param host  an RpcMixin element with `rpcExtract`
+ * @param label log prefix, so a failure names the component that asked
+ */
+export async function fetchImageRef(host, ref, label) {
+  const args = [ref.session_id, ref.entry_uuid, ref.block];
+  if (Number.isInteger(ref.item)) args.push(ref.item);
+  try {
+    const result = await withRpcTimeout(
+      host.rpcExtract('ClaudeCodeService.history_image', ...args),
+      IMAGE_TIMEOUT_MS,
+      'history_image',
+    );
+    return result && result.data_uri
+      ? { dataUri: String(result.data_uri) }
+      : {
+          error:
+            (result && result.error && String(result.error)) ||
+            'That image is no longer readable',
+        };
+  } catch (err) {
+    console.error(`[${label}] history_image failed`, err);
+    return { error: err?.message || 'Could not read that image' };
+  }
 }
 
 /**
@@ -86,31 +122,7 @@ export async function hydrateImageRefs(
       if (isStale()) return;
       const key = imageRefKey(ref);
       if (!key || cache.has(key)) continue;
-      let entry;
-      try {
-        const result = await withRpcTimeout(
-          host.rpcExtract(
-            'ClaudeCodeService.history_image',
-            ref.session_id,
-            ref.entry_uuid,
-            ref.block,
-          ),
-          IMAGE_TIMEOUT_MS,
-          'history_image',
-        );
-        entry =
-          result && result.data_uri
-            ? { dataUri: String(result.data_uri) }
-            : {
-                error:
-                  (result && result.error && String(result.error)) ||
-                  'That image is no longer readable',
-              };
-      } catch (err) {
-        console.error(`[${label}] history_image failed`, err);
-        entry = { error: err?.message || 'Could not read that image' };
-      }
-      cache.set(key, entry);
+      cache.set(key, await fetchImageRef(host, ref, label));
       host.requestUpdate();
     }
   }

@@ -420,6 +420,127 @@ class TestSystemMessages:
             assert names(events) == ["systemEvent"]
             assert events[0].payload["subtype"] == "status"
 
+    def test_the_background_set_becomes_its_own_event(self, translator):
+        """The CLI's whole list of running background work, every time it
+        changes — measured 2026-12-18 with a backgrounded command and a
+        background subagent running at once (scripts/probe_background_tasks.py).
+        Session-wide: what is running is not a property of any one turn."""
+        events = translator.translate(
+            SystemMessage(
+                subtype="background_tasks_changed",
+                data={
+                    "type": "system",
+                    "subtype": "background_tasks_changed",
+                    "tasks": [
+                        {
+                            "task_id": "bhn05zopd",
+                            "run_id": "0mxs0so1q-a9ad52c4",
+                            "task_type": "local_bash",
+                            "description": "Run delayed echo in background",
+                        },
+                        {
+                            "task_id": "a9f1085e1adebc349",
+                            "run_id": "0mxs0soaq-96a23d5f",
+                            "task_type": "local_agent",
+                            "subagent_type": "general-purpose",
+                            "description": "probe agent",
+                        },
+                    ],
+                    "uuid": "u",
+                    "session_id": "s",
+                },
+            )
+        )
+        assert names(events) == ["backgroundTasks"]
+        assert events[0].turn_scoped is False
+        assert events[0].payload == {
+            "tasks": [
+                {
+                    "task_id": "bhn05zopd",
+                    "task_type": "local_bash",
+                    "description": "Run delayed echo in background",
+                    "subagent_type": None,
+                    "parent_task_id": None,
+                },
+                {
+                    "task_id": "a9f1085e1adebc349",
+                    "task_type": "local_agent",
+                    "description": "probe agent",
+                    "subagent_type": "general-purpose",
+                    "parent_task_id": None,
+                },
+            ]
+        }
+
+    def test_a_background_entry_names_the_subagent_that_launched_it(
+        self, translator
+    ):
+        """CLI 2.1.325 documents `parent_task_id` as the subagent task whose
+        agent launched the work, absent when main did. A command a subagent
+        started is written down in that subagent's tab, not Main's."""
+        events = translator.translate(
+            SystemMessage(
+                subtype="background_tasks_changed",
+                data={
+                    "tasks": [
+                        {
+                            "task_id": "b9jwi8ri1",
+                            "task_type": "local_bash",
+                            "description": "tail the log",
+                            "parent_task_id": "a9f1085e1adebc349",
+                        }
+                    ]
+                },
+            )
+        )
+        assert events[0].payload["tasks"][0]["parent_task_id"] == "a9f1085e1adebc349"
+
+    def test_an_empty_background_set_is_news(self, translator):
+        """The last task finishing is reported as `[]`, and that is the
+        message that takes the indicator down."""
+        events = translator.translate(
+            SystemMessage(subtype="background_tasks_changed", data={"tasks": []})
+        )
+        assert names(events) == ["backgroundTasks"]
+        assert events[0].payload == {"tasks": []}
+
+    def test_a_background_entry_with_no_id_is_skipped(self, translator):
+        """Every entry measured has one; one without is not something the
+        indicator could tell apart from its neighbours. Untyped fields are
+        read as absent rather than passed through."""
+        events = translator.translate(
+            SystemMessage(
+                subtype="background_tasks_changed",
+                data={
+                    "tasks": [
+                        "not a record",
+                        {"description": "anonymous"},
+                        {"task_id": "b1", "description": 7, "task_type": None},
+                    ]
+                },
+            )
+        )
+        assert events[0].payload == {
+            "tasks": [
+                {
+                    "task_id": "b1",
+                    "task_type": None,
+                    "description": None,
+                    "subagent_type": None,
+                    "parent_task_id": None,
+                }
+            ]
+        }
+
+    def test_an_unreadable_background_set_stays_generic(self, translator):
+        """No list at all is not an empty one. Reading it as `[]` would take
+        down an indicator for work that is still running."""
+        events = translator.translate(
+            SystemMessage(subtype="background_tasks_changed", data={"tasks": None})
+        )
+        assert names(events) == ["systemEvent"]
+        assert events[0].payload["subtype"] == "background_tasks_changed"
+
     def test_unknown_subtype_reaches_the_generic_channel(self, translator):
         """A CLI upgrade must degrade to shown-but-unstyled, never silent."""
         events = translator.translate(
@@ -1304,6 +1425,34 @@ class TestToolCards:
         )
         assert events[0].payload["preview"] == "line one"
 
+    def test_an_image_in_a_result_is_a_placeholder_not_base64(self, translator):
+        """A `Read` of a picture answers with the picture. Dumped as JSON it
+        was a wall of base64 cut off at the preview limit; the card gets the
+        picture by pointer instead."""
+        self._use(translator)
+        image = {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": "Q" * 9000},
+        }
+        events = translator.translate(
+            UserMessage(
+                content=[
+                    ToolResultBlock(
+                        tool_use_id="toolu_1",
+                        content=[
+                            {"type": "text", "text": "Screenshot taken"},
+                            image,
+                            {"type": "text", "text": "done"},
+                        ],
+                    )
+                ]
+            )
+        )
+        payload = events[0].payload
+        assert payload["preview"] == "Screenshot taken\n[image]\ndone"
+        assert payload["truncated"] is False
+        assert "Q" * 20 not in repr(payload)
+
     def test_replayed_block_list_carries_the_card(self, translator):
         """A client reconnecting after the result must not see "pending"."""
         self._use(translator)
@@ -2040,3 +2189,77 @@ class TestNonSubagentTasks:
         translator.translate(self._started("b1", "local_bash"))
         other = TurnTranslator("req-other")
         assert other._non_subagent_tasks is not translator._non_subagent_tasks
+
+    @staticmethod
+    def _orphaned(task_id, tool_use_id="toolu_019FcnzWUXSqYpbzm2a2Vv2w"):
+        """What a resumed CLI says about a command its predecessor ran.
+
+        Captured live 2026-12-18 after a server restart, and matched to the
+        CLI's own source (`Qa` in 2.1.325): no `task_type`, no `task_started`
+        before it, a summary shared with orphaned agents.
+        """
+        return TaskNotificationMessage(
+            subtype="task_notification",
+            data={},
+            task_id=task_id,
+            status="stopped",
+            output_file="",
+            summary=(
+                "Orphaned by a previous Claude Code process exit and reported "
+                "in an aggregate summary."
+            ),
+            uuid="u",
+            session_id="s",
+            tool_use_id=tool_use_id,
+        )
+
+    def test_a_command_orphaned_by_a_restart_is_not_a_subagent(self, translator):
+        """The two empty tabs, `b80gkh90n` and `bm12qo9en`, reported live."""
+        assert translator.translate(self._orphaned("b80gkh90n")) == []
+        assert translator.translate(self._orphaned("bm12qo9en")) == []
+        assert translator.rendered_subagents() == []
+
+    def test_an_orphaned_command_is_latched_like_a_typed_one(self, translator):
+        """So a trailing `updated` about it is dropped too."""
+        translator.translate(self._orphaned("b80gkh90n"))
+        assert "b80gkh90n" in translator._non_subagent_tasks
+
+    def test_an_orphaned_subagent_still_reports(self, translator):
+        """The control. An agent's task id is its agent id, which no shell id
+        can be mistaken for, and a dead subagent must not vanish silently."""
+        events = translator.translate(self._orphaned("a9f1085e1adebc349"))
+        assert names(events) == ["subagentEvent"]
+
+    @pytest.mark.parametrize(
+        "task_id",
+        [
+            "b80gkh90",  # one short
+            "b80gkh90nn",  # one long
+            "B80GKH90N",  # the CLI's alphabet is lower case
+            "a80gkh90n",  # an agent's prefix
+            "task-1",
+        ],
+    )
+    def test_only_the_cli_shell_id_shape_is_read_as_a_shell(
+        self, translator, task_id
+    ):
+        events = translator.translate(self._orphaned(task_id))
+        assert names(events) == ["subagentEvent"]
+
+    def test_a_shell_start_says_which_call_started_it(self, translator):
+        """The background-work chip names a command by the card it is written
+        on, and only `task_started` says which card that is."""
+        started = self._started("b9jwi8ri1", "local_bash", "mutation trials")
+        started.tool_use_id = "toolu_01Launch"
+        events = translator.translate(started)
+        assert names(events) == ["backgroundTaskStarted"]
+        assert events[0].payload == {
+            "task_id": "b9jwi8ri1",
+            "tool_use_id": "toolu_01Launch",
+        }
+        assert events[0].turn_scoped is False
+        assert translator.rendered_subagents() == []
+
+    def test_only_the_start_says_so(self, translator):
+        """An orphan carries a `tool_use_id` too, but nothing is running."""
+        assert translator.translate(self._orphaned("b80gkh90n")) == []

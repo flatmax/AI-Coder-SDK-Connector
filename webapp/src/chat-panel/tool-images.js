@@ -20,13 +20,20 @@
 // agent (`onImagePathOver` below). `markImagePaths` in file-mentions.js
 // marks the path when the message is rendered; this module shows it.
 //
-// Governing spec: specs5/5-webapp/chat.md § Tool Cards, § Subagent
-// Activity and § Image Paths; the producer is
-// `AgyTranslator.image_collected` (src/aic_dc/agy/steps.py).
+// And so does a card whose *result* was a picture: a `Read` of an image, a
+// browser screenshot. Those bytes are in the transcript, not necessarily in
+// the repository (`/tmp/…` is common), so they arrive as pointers resolved
+// through `history_image`, the read a pasted image uses, rather than
+// through `Repo.get_file_base64` (`toolResultImageRefs` below).
+//
+// Governing spec: specs5/5-webapp/chat.md § Tool Cards, § Tool Result
+// Images, § Subagent Activity and § Image Paths; the producers are
+// `AgyTranslator.image_collected` (src/aic_dc/agy/steps.py) and
+// `history.tool_result_image_refs` (src/aic_dc/claude_code/history.py).
 
 import { html, nothing } from 'lit';
 
-import { IMAGE_TIMEOUT_MS } from '../image-refs.js';
+import { fetchImageRef, IMAGE_TIMEOUT_MS, imageRefKey } from '../image-refs.js';
 import { getRepoRoot, toRepoPath } from '../repo-path.js';
 import { withRpcTimeout } from '../rpc.js';
 import { isRasterImagePath } from '../viewer-routing.js';
@@ -105,6 +112,135 @@ export async function loadToolImage(panel, path) {
   panel.requestUpdate?.();
 }
 
+// ---------------------------------------------------------------
+// Pictures a tool answered with
+// ---------------------------------------------------------------
+
+function isRef(ref) {
+  return Boolean(ref && typeof ref === 'object' && imageRefKey(ref));
+}
+
+/**
+ * Remember the pointers a `tool-result-images` event carried, by card.
+ *
+ * Kept on the panel by `tool_use_id` rather than written into a turn's
+ * blocks. The event and the card's `tool-result` race: the pointers need
+ * the reply entry, which the CLI writes after the SDK has already handed
+ * the result over, but nothing guarantees which lands first. A map read at
+ * render time does not care, and it reaches the same card wherever it is
+ * drawn, a subagent's tab included. The ids are the SDK's and unique, so
+ * the map is not cleared on a session switch.
+ *
+ * Returns whether anything new was added. A pointer already known is not
+ * added twice: a retried mirror batch must not draw a picture twice.
+ */
+export function noteToolResultImages(panel, refs) {
+  if (!panel || !Array.isArray(refs)) return false;
+  if (!panel._toolResultImageRefs) panel._toolResultImageRefs = new Map();
+  const map = panel._toolResultImageRefs;
+  let added = false;
+  for (const ref of refs) {
+    if (!isRef(ref) || typeof ref.tool_use_id !== 'string' || !ref.tool_use_id) continue;
+    const known = map.get(ref.tool_use_id) || [];
+    const key = imageRefKey(ref);
+    if (known.some((other) => imageRefKey(other) === key)) continue;
+    map.set(ref.tool_use_id, [...known, ref]);
+    added = true;
+  }
+  return added;
+}
+
+/**
+ * The pointers to the pictures a card's tool answered with, always an array.
+ *
+ * A card rendered from the transcript carries them on its result. A live
+ * card is matched by its id in the map `noteToolResultImages` fills.
+ */
+export function toolResultImageRefs(panel, block) {
+  const own = block?.result?.image_refs;
+  if (Array.isArray(own) && own.length) return own.filter(isRef);
+  const id = block?.result?.tool_use_id || block?.block_id;
+  const live = id ? panel?._toolResultImageRefs?.get(id) : null;
+  return Array.isArray(live) ? live : [];
+}
+
+/**
+ * Fetch one pointer's picture into the panel's pointer cache, once.
+ *
+ * The cache pasted images use (`_imageRefData`); a tool result's key has a
+ * fourth part, so the two never collide. Pending is set before the await
+ * for the same reason `loadToolImage` sets it, and a failure is cached so
+ * it is not retried on every repaint.
+ */
+export async function loadToolRefImage(panel, ref) {
+  const key = imageRefKey(ref);
+  if (!panel || !key) return;
+  if (!panel._imageRefData) panel._imageRefData = new Map();
+  const cache = panel._imageRefData;
+  if (cache.has(key)) return;
+  if (!panel.rpcConnected || typeof panel.rpcExtract !== 'function') return;
+  cache.set(key, { pending: true });
+  cache.set(key, await fetchImageRef(panel, ref, 'chat-panel'));
+  panel.requestUpdate?.();
+}
+
+/**
+ * One peek or tile item per pointer, labelled for a caption.
+ *
+ * `label` is what the card was about: the path a `Read` was given, or the
+ * tool's name. Numbered when the tool answered with more than one.
+ */
+export function refImageItems(refs, label) {
+  const list = Array.isArray(refs) ? refs.filter(isRef) : [];
+  return list.map((ref, index) => ({
+    ref,
+    label: list.length > 1 ? `${label} (${index + 1} of ${list.length})` : label,
+  }));
+}
+
+/**
+ * The thumbnails for the pictures a card's tool answered with, or `nothing`.
+ *
+ * Drawn in the card's open body only, unlike a written image's, which is
+ * always on show. A written picture is the work; a picture read is what the
+ * agent looked at, and the header's hover preview already shows it without
+ * opening the card. Started here rather than when the card is drawn closed,
+ * so a session full of screenshots costs nothing until one is looked at.
+ */
+export function renderToolResultImages(panel, items) {
+  if (!Array.isArray(items) || items.length === 0) return nothing;
+  for (const item of items) {
+    if (!panel?._imageRefData?.has(imageRefKey(item.ref))) loadToolRefImage(panel, item.ref);
+  }
+  return html`
+    <div class="tool-images tool-result-images" role="list">
+      ${items.map((item) => renderImageTile(panel, imageSource(panel, item)))}
+    </div>
+  `;
+}
+
+/**
+ * What the cache holds for a peek or tile item, and what to call it.
+ *
+ * An item is a path a tool wrote or named (a string), or a pointer with a
+ * label (`refImageItems`).
+ */
+function imageSource(panel, item) {
+  if (typeof item === 'string') {
+    return { entry: panel?._toolImageData?.get(item), label: toRepoPath(item) };
+  }
+  return { entry: panel?._imageRefData?.get(imageRefKey(item?.ref)), label: item?.label || '' };
+}
+
+/** Start the read for an item not yet cached. */
+function loadItem(panel, item) {
+  if (typeof item === 'string') {
+    if (!panel._toolImageData?.has(item)) loadToolImage(panel, item);
+  } else if (!panel._imageRefData?.has(imageRefKey(item?.ref))) {
+    loadToolRefImage(panel, item?.ref);
+  }
+}
+
 /**
  * The thumbnails for a card's written images, or `nothing`.
  *
@@ -119,7 +255,7 @@ export function renderToolImages(panel, files) {
   }
   return html`
     <div class="tool-images" role="list">
-      ${paths.map((path) => renderToolImage(panel, path))}
+      ${paths.map((path) => renderImageTile(panel, imageSource(panel, path)))}
     </div>
   `;
 }
@@ -137,7 +273,11 @@ const PEEK_MIN = 64;
 const PEEK_CHROME = 48;
 
 /**
- * Show the pictures `paths` names beside `anchor`, a subagent row.
+ * Show the pictures `items` names beside `anchor`: a subagent row, an image
+ * path in a message, or a tool card's summary.
+ *
+ * An item is a path (a string) or a pointer with a label
+ * (`refImageItems`).
  *
  * Placed inside `.messages-wrapper`, not fixed to the viewport. The chat can
  * sit in a floating dialog with a `backdrop-filter`, and that makes the
@@ -152,13 +292,11 @@ const PEEK_CHROME = 48;
  * Starts the read for any picture not yet cached, so a row nobody hovers
  * costs nothing.
  */
-export function showImagePeek(panel, paths, anchor) {
-  if (!panel || !Array.isArray(paths) || paths.length === 0) return;
+export function showImagePeek(panel, items, anchor) {
+  if (!panel || !Array.isArray(items) || items.length === 0) return;
   const frame = anchor?.closest?.('.messages-wrapper');
   if (!frame) return;
-  for (const path of paths) {
-    if (!panel._toolImageData?.has(path)) loadToolImage(panel, path);
-  }
+  for (const item of items) loadItem(panel, item);
   const row = anchor.getBoundingClientRect();
   const box = frame.getBoundingClientRect();
   const roomAbove = row.top - box.top;
@@ -166,7 +304,7 @@ export function showImagePeek(panel, paths, anchor) {
   const above = roomAbove > roomBelow;
   const room = Math.max(above ? roomAbove : roomBelow, 0);
   panel._imagePeek = {
-    paths,
+    items,
     anchor,
     tabId: panel._activeTabId,
     above,
@@ -241,14 +379,12 @@ export function renderImagePeek(panel) {
   ].join(';');
   return html`
     <div class="image-peek ${peek.above ? 'above' : 'below'}" style=${style} aria-hidden="true">
-      ${peek.paths.map((path) => renderPeekTile(panel, path))}
+      ${peek.items.map((item) => renderPeekTile(imageSource(panel, item)))}
     </div>
   `;
 }
 
-function renderPeekTile(panel, path) {
-  const entry = panel?._toolImageData?.get(path);
-  const label = toRepoPath(path);
+function renderPeekTile({ entry, label }) {
   // A preview cannot be hovered, so a failure says why in its caption, not
   // in a tooltip nobody can reach.
   const caption = entry?.error ? `${label}: ${entry.error}` : label;
@@ -264,9 +400,7 @@ function renderPeekTile(panel, path) {
   `;
 }
 
-function renderToolImage(panel, path) {
-  const entry = panel?._toolImageData?.get(path);
-  const label = toRepoPath(path);
+function renderImageTile(panel, { entry, label }) {
   if (entry?.dataUri) {
     return html`
       <div class="message-image-wrapper tool-image" role="listitem">

@@ -36,6 +36,10 @@
 
 import { hydrateImageRefs, imageRefKey, imageRefsOf } from '../image-refs.js';
 import { SPEECH_STATE_EVENT } from '../speech-player.js';
+import {
+  onBackgroundTasks,
+  setBackgroundTasks,
+} from './background-tasks.js';
 import { compactionSummary } from './block-render.js';
 import { resetTurnBlocks } from './blocks.js';
 import { onOpenHistory } from './input.js';
@@ -57,6 +61,7 @@ import {
   findBackgroundTurn,
   onChatTabShortcut,
 } from './tabs.js';
+import { noteToolResultImages } from './tool-images.js';
 import {
   onEngineHealth,
   onHookEvent,
@@ -74,6 +79,7 @@ import {
   onToolUse,
   onTurnUsage,
   onUserMessage,
+  onWakeTurnStarted,
   resumeStreamBlocks,
   startStreamTimerTick,
   stopStreamTimerTick,
@@ -100,6 +106,7 @@ export function bindEventHandlers(panel) {
   panel._onStreamComplete = (e) => onStreamComplete(panel, e);
   panel._onUserMessage = (e) => onUserMessage(panel, e);
   panel._onUserMessageImages = (e) => onUserMessageImages(panel, e);
+  panel._onWakeTurnStarted = (e) => onWakeTurnStarted(panel, e);
   // Claude Code engine channels. Every one is a distinct window event
   // because the engine reports them as distinct pushes; folding them into
   // one "engine-event" channel with a discriminator would only move the
@@ -107,12 +114,14 @@ export function bindEventHandlers(panel) {
   panel._onThinkingChunk = (e) => onThinkingChunk(panel, e);
   panel._onToolUse = (e) => onToolUse(panel, e);
   panel._onToolResult = (e) => onToolResult(panel, e);
+  panel._onToolResultImages = (e) => onToolResultImages(panel, e);
   panel._onTurnUsage = (e) => onTurnUsage(panel, e);
   panel._onSessionStarted = (e) => onSessionStarted(panel, e);
   panel._onSubagentEvent = (e) => onSubagentEvent(panel, e);
   panel._onHookEvent = (e) => onHookEvent(panel, e);
   panel._onRateLimit = (e) => onRateLimit(panel, e);
   panel._onEngineHealth = (e) => onEngineHealth(panel, e);
+  panel._onBackgroundTasks = (e) => onBackgroundTasks(panel, e);
   panel._onPeerChanged = (e) => onPeerChanged(panel, e);
   panel._onSystemEvent = (e) => onSystemEvent(panel, e);
   panel._onPermissionRequest = (e) => onPermissionRequest(panel, e);
@@ -290,6 +299,10 @@ export function resumeActiveStreams(panel, activeStreams) {
  *     CLI has written the entry they live in.
  *     Attached to the message the request id names.
  *
+ *   tool-result-images — the same, for pictures a
+ *     tool answered with. Attached to the card by
+ *     tool_use_id.
+ *
  *   agents-spawned — backend pre-spawn signal so
  *     child stream chunks have somewhere to land.
  *
@@ -337,10 +350,12 @@ export function attachEventListeners(panel) {
   window.addEventListener('stream-complete', panel._onStreamComplete);
   window.addEventListener('user-message', panel._onUserMessage);
   window.addEventListener('user-message-images', panel._onUserMessageImages);
+  window.addEventListener('wake-turn-started', panel._onWakeTurnStarted);
   // Claude Code engine channels (see the block comment above).
   window.addEventListener('thinking-chunk', panel._onThinkingChunk);
   window.addEventListener('tool-use', panel._onToolUse);
   window.addEventListener('tool-result', panel._onToolResult);
+  window.addEventListener('tool-result-images', panel._onToolResultImages);
   window.addEventListener('turn-usage', panel._onTurnUsage);
   window.addEventListener('session-started', panel._onSessionStarted);
   attachSessionTitle(panel);
@@ -348,6 +363,7 @@ export function attachEventListeners(panel) {
   window.addEventListener('hook-event', panel._onHookEvent);
   window.addEventListener('rate-limit', panel._onRateLimit);
   window.addEventListener('engine-health', panel._onEngineHealth);
+  window.addEventListener('background-tasks', panel._onBackgroundTasks);
   window.addEventListener('peer-changed', panel._onPeerChanged);
   window.addEventListener('engine-changed', panel._onEngineChangedBound);
   window.addEventListener('system-event', panel._onSystemEvent);
@@ -423,9 +439,11 @@ export function detachEventListeners(panel) {
   window.removeEventListener('stream-complete', panel._onStreamComplete);
   window.removeEventListener('user-message', panel._onUserMessage);
   window.removeEventListener('user-message-images', panel._onUserMessageImages);
+  window.removeEventListener('wake-turn-started', panel._onWakeTurnStarted);
   window.removeEventListener('thinking-chunk', panel._onThinkingChunk);
   window.removeEventListener('tool-use', panel._onToolUse);
   window.removeEventListener('tool-result', panel._onToolResult);
+  window.removeEventListener('tool-result-images', panel._onToolResultImages);
   window.removeEventListener('turn-usage', panel._onTurnUsage);
   window.removeEventListener('session-started', panel._onSessionStarted);
   detachSessionTitle(panel);
@@ -433,6 +451,7 @@ export function detachEventListeners(panel) {
   window.removeEventListener('hook-event', panel._onHookEvent);
   window.removeEventListener('rate-limit', panel._onRateLimit);
   window.removeEventListener('engine-health', panel._onEngineHealth);
+  window.removeEventListener('background-tasks', panel._onBackgroundTasks);
   window.removeEventListener('peer-changed', panel._onPeerChanged);
   window.removeEventListener('engine-changed', panel._onEngineChangedBound);
   window.removeEventListener('system-event', panel._onSystemEvent);
@@ -513,6 +532,9 @@ export function onSessionChanged(panel, event) {
   // subagent's feed active, the loaded session's messages would land in that
   // tab and disappear with it.
   clearSubagentTabs(panel);
+  // A swap replaces the CLI process, and its background commands were the
+  // process's children. The new one reports its own set when it has one.
+  setBackgroundTasks(panel, []);
   panel.messages = msgs.map(restoreMessage);
   panel._streaming = false;
   panel._streamingContent = '';
@@ -679,6 +701,21 @@ export function onUserMessageImages(panel, event) {
     restoreImages(panel);
     return;
   }
+}
+
+/**
+ * Handle a `tool-result-images` window event — pointers to the pictures a
+ * tool answered with, arriving after its result.
+ *
+ * Stored by `tool_use_id` and read when the card is drawn
+ * (`noteToolResultImages`), so it does not matter whether the card, its
+ * result or these pointers came first. Not checked against the request
+ * id: the ids are the SDK's and unique, and a card that is not on screen
+ * yet will find them when it is.
+ */
+export function onToolResultImages(panel, event) {
+  const { data } = event.detail || {};
+  if (noteToolResultImages(panel, data?.image_refs)) panel.requestUpdate();
 }
 
 /**
@@ -961,6 +998,10 @@ export async function loadEngineState(panel) {
   if (state.engine_health && typeof state.engine_health === 'object') {
     panel._engineHealth = state.engine_health;
   }
+  // The whole truth as of the snapshot, so absent means nothing runs — the
+  // other engines report no such set. The CLI re-sends it only on a change,
+  // and a monitor on a quiet log can go hours without one.
+  setBackgroundTasks(panel, state.background_tasks);
   applyPeerSnapshot(panel, state);
   noteDiskWarning(panel, state.disk_warning);
   resumeActiveStreams(panel, state.active_streams);

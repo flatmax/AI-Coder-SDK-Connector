@@ -304,6 +304,7 @@ async def load_image(
     *,
     entry_uuid: str,
     block: int,
+    item: int | None = None,
 ) -> str:
     """One image block's bytes, as a data URI the browser can display.
 
@@ -318,6 +319,11 @@ async def load_image(
     block index. Both come from a pointer we rendered, so a miss means the
     session was deleted or rewritten under the browser, not that the caller
     guessed.
+
+    ``item`` addresses an image *inside* a ``tool_result`` block: a
+    ``Read`` of a picture, or a screenshot an MCP tool returned. The
+    result's ``content`` is a list of its own, so one index is not enough
+    to reach it (:func:`tool_result_image_refs` renders those pointers).
     """
     from claude_agent_sdk import project_key_for_directory
 
@@ -331,7 +337,17 @@ async def load_image(
     content = (entry.get("message") or {}).get("content")
     if not isinstance(content, list) or not 0 <= block < len(content):
         raise ImageUnavailable("That message no longer has that block")
-    return _data_uri(content[block])
+    target = content[block]
+    if item is not None:
+        inner = (
+            target.get("content")
+            if isinstance(target, dict) and target.get("type") == "tool_result"
+            else None
+        )
+        if not isinstance(inner, list) or not 0 <= item < len(inner):
+            raise ImageUnavailable("That tool result no longer has that image")
+        target = inner[item]
+    return _data_uri(target)
 
 
 async def _find_entry(
@@ -554,6 +570,15 @@ def _subagent_metadata(entries: list[dict[str, Any]]) -> dict[str, Any]:
         if isinstance(entry, dict) and entry.get("type") == "agent_metadata":
             metadata = entry
     return metadata
+
+
+def is_subagent_subpath(subpath: Any) -> bool:
+    """Whether :func:`_find_entry` searches this subpath's transcript.
+
+    Public so a caller announcing pointers into one can ask first rather
+    than announce something :func:`load_image` will not find.
+    """
+    return isinstance(subpath, str) and _agent_id_of(subpath) is not None
 
 
 def _agent_id_of(subpath: str) -> str | None:
@@ -837,7 +862,7 @@ def render_messages(
             asked_at = timestamp if isinstance(timestamp, str) else None
         else:
             if turn is None:
-                turn = _Turn(asked_at)
+                turn = _Turn(asked_at, session_id)
             turn.absorb(body, entry)
 
     if turn is not None:
@@ -878,6 +903,53 @@ def image_refs_for_entry(
                 "media_type": (source or {}).get("media_type") or "",
             }
         )
+    return refs
+
+
+def tool_result_image_refs(
+    content: Any, session_id: str, entry_uuid: str
+) -> list[dict[str, Any]]:
+    """Pointers to the images inside one tool-reply entry's results.
+
+    A ``Read`` of a picture answers with the picture, and so does a browser
+    screenshot: the bytes sit in the ``tool_result`` block's own content
+    list. Flattened for the card's preview they would be base64 text cut
+    off at the preview limit, which shows nothing, and inlined they would
+    cost what :func:`_user_message`'s pointers exist to avoid. So they are
+    pointed at too.
+
+    ``block`` is the ``tool_result``'s index in the entry's content and
+    ``item`` the image's index inside that result, both as stored, which
+    is what :func:`load_image` seeks by. ``tool_use_id`` is the card the
+    image belongs to. The live turn hears these as ``toolResultImages``,
+    after the entry is written, and has nothing else to match them by.
+
+    One function, for the same reason as :func:`image_refs_for_entry`: a
+    browsed transcript and the live turn must address the same bytes.
+    """
+    if not isinstance(content, list) or not entry_uuid or not session_id:
+        return []
+    refs: list[dict[str, Any]] = []
+    for index, block in enumerate(content):
+        if not isinstance(block, dict) or block.get("type") != "tool_result":
+            continue
+        tool_use_id = block.get("tool_use_id")
+        inner = block.get("content")
+        if not isinstance(tool_use_id, str) or not isinstance(inner, list):
+            continue
+        for position, part in enumerate(inner):
+            if not isinstance(part, dict) or part.get("type") != "image":
+                continue
+            refs.append(
+                {
+                    "session_id": session_id,
+                    "entry_uuid": entry_uuid,
+                    "block": index,
+                    "item": position,
+                    "media_type": (part.get("source") or {}).get("media_type") or "",
+                    "tool_use_id": tool_use_id,
+                }
+            )
     return refs
 
 
@@ -996,11 +1068,14 @@ def _task_notification_card(
     ``<result>`` is the subagent's own answer, which the assistant's next turn
     restates and the subagent's transcript holds in full.
 
-    Live, no row appears here at all: the wake-up happens inside the turn the
+    Live, a subagent's wake-up draws no row: it happens inside the turn the
     browser has already settled, and the answer arrives as a continuation of
     it (``specs5/3-engine/session.md`` § *A result message ends a turn*). The
     replay shows the seam because the transcript records one — this is where
-    the turn on disk actually breaks.
+    the turn on disk actually breaks. A wake-up with no turn waiting on it —
+    a ``Monitor`` event, a background command finishing — is the exception:
+    the browser draws its own ``🤖`` note for it live (``onWakeTurnStarted``),
+    because main's reply to it is a turn of its own.
     """
     origin = entry.get("origin")
     if not isinstance(origin, dict) or origin.get("kind") != "task-notification":
@@ -1114,11 +1189,16 @@ class _Turn:
     a turn as having finished cleanly on no evidence.
     """
 
-    def __init__(self, asked_at: str | None = None) -> None:
+    def __init__(
+        self, asked_at: str | None = None, session_id: str | None = None
+    ) -> None:
         # The prompt's timestamp, when there is one. A turn that produced a
         # single entry has no internal span to measure, and reporting 0 ms
         # for it would read as instantaneous.
         self._asked_at = asked_at
+        # For pointers to the images a tool answered with. Without it the
+        # cards render as before, with no pictures.
+        self._session_id = session_id or ""
         self.blocks: list[dict[str, Any]] = []
         # tool_use_id → the block, so a result arriving in a later entry is
         # attached by the SDK's own id with no correlation table.
@@ -1302,11 +1382,25 @@ class _Turn:
     def absorb_results(self, body: dict[str, Any], entry: dict[str, Any]) -> None:
         """Attach a tool-reply entry's results to the calls they answer."""
         self._note_time(entry)
-        for block in body.get("content") or []:
+        content = body.get("content") or []
+        uuid = entry.get("uuid")
+        images: dict[str, list[dict[str, Any]]] = {}
+        for ref in tool_result_image_refs(
+            content, self._session_id, uuid if isinstance(uuid, str) else ""
+        ):
+            images.setdefault(ref["tool_use_id"], []).append(ref)
+        for block in content:
             if isinstance(block, dict) and block.get("type") == "tool_result":
-                self._attach_result(block, entry)
+                self._attach_result(
+                    block, entry, images.get(block.get("tool_use_id") or "", [])
+                )
 
-    def _attach_result(self, block: dict[str, Any], entry: dict[str, Any]) -> None:
+    def _attach_result(
+        self,
+        block: dict[str, Any],
+        entry: dict[str, Any],
+        image_refs: list[dict[str, Any]] | None = None,
+    ) -> None:
         tool_use_id = block.get("tool_use_id")
         if not isinstance(tool_use_id, str):
             return
@@ -1348,6 +1442,11 @@ class _Turn:
             ),
             "files_modified": files,
         }
+        if image_refs:
+            # Only when there are some, like a prompt's `image_refs`: the
+            # live payload has no such key, and the two should differ only
+            # where the transcript knows more.
+            payload["image_refs"] = image_refs
         rendered["result"] = payload
         rendered["done"] = True
         rendered["tool"] = {

@@ -83,10 +83,16 @@ const _mounted = [];
 // is false until an element is focused, and dictation
 // only listens with focus, so every test starts focused.
 let focused = true;
+// The document's visibilityState, for the same reason.
+let visibility = 'visible';
 
 beforeEach(() => {
   focused = true;
+  visibility = 'visible';
   vi.spyOn(document, 'hasFocus').mockImplementation(() => focused);
+  vi.spyOn(document, 'visibilityState', 'get').mockImplementation(
+    () => visibility,
+  );
 });
 
 function mountSpeech() {
@@ -659,28 +665,35 @@ describe('SpeechToText and window focus', () => {
   });
 
   it('a cycle ending without focus does not restart', async () => {
-    // The blur can arrive after the cycle ends — e.g. when
-    // another window's start aborted this one first.
+    // The blur can arrive after the cycle ends.
     const el = mountSpeech();
     await el.updateComplete;
     el.toggle();
     focused = false;
-    latestInstance().onerror({ error: 'aborted' });
     latestInstance().onend();
     await pastRestart(el);
     expect(el._state).toBe('standby');
     expect(FakeRecognition.instances).toHaveLength(1);
   });
 
-  it('restarts after an abort while focused', async () => {
+  it('a cycle ending while hidden does not restart', async () => {
     const el = mountSpeech();
     await el.updateComplete;
     el.toggle();
-    latestInstance().onerror({ error: 'aborted' });
+    visibility = 'hidden';
     latestInstance().onend();
     await pastRestart(el);
-    expect(FakeRecognition.instances).toHaveLength(2);
-    expect(el._state).toBe('listening');
+    expect(el._state).toBe('standby');
+    expect(FakeRecognition.instances).toHaveLength(1);
+  });
+
+  it('turning it on in a hidden tab waits in standby', async () => {
+    const el = mountSpeech();
+    await el.updateComplete;
+    visibility = 'hidden';
+    el.toggle();
+    expect(el._state).toBe('standby');
+    expect(FakeRecognition.instances).toHaveLength(0);
   });
 
   it('clicking the button in standby turns dictation off', async () => {
@@ -720,8 +733,141 @@ describe('SpeechToText and window focus', () => {
     expect(button.classList.contains('active')).toBe(false);
     expect(button.getAttribute('aria-pressed')).toBe('true');
     expect(button.title).toContain('does not have focus');
+    expect(button.title).toContain('another window has the microphone');
     expect(led.classList.contains('standby')).toBe(true);
     expect(led.classList.contains('listening')).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Several windows — focus may be emulated, so it cannot arbitrate
+// ---------------------------------------------------------------------------
+//
+// chrome-devtools-mcp turns on CDP focus emulation for every tab it
+// touches: hasFocus() is then true in all of them and no blur arrives.
+// These tests run with focus true throughout, as such a tab sees it.
+
+describe('SpeechToText and other windows', () => {
+  beforeEach(() => {
+    installFakeRecognition();
+    vi.useFakeTimers();
+  });
+
+  async function pastRestart(el) {
+    await vi.advanceTimersByTimeAsync(_RESTART_DELAY_MS + 10);
+    await el.updateComplete;
+  }
+
+  async function listening() {
+    const el = mountSpeech();
+    await el.updateComplete;
+    el.toggle();
+    await el.updateComplete;
+    return el;
+  }
+
+  /** Another window's start aborts this one's recognition. */
+  async function abortedByAnotherWindow(el) {
+    const rec = latestInstance();
+    rec.onerror?.({ error: 'aborted' });
+    rec.onend?.();
+    await pastRestart(el);
+    return rec;
+  }
+
+  it('an abort yields the microphone instead of restarting', async () => {
+    // Restarting would abort the other window in turn; two
+    // windows that both believe they have focus would then
+    // take the microphone from each other every cycle.
+    const el = await listening();
+    const rec = await abortedByAnotherWindow(el);
+    expect(el.active).toBe(true);
+    expect(el._state).toBe('standby');
+    expect(rec.onend).toBeNull();
+    await vi.advanceTimersByTimeAsync(_RESTART_DELAY_MS * 20);
+    expect(FakeRecognition.instances).toHaveLength(1);
+  });
+
+  it('an abort raises no error', async () => {
+    const el = await listening();
+    const listener = vi.fn();
+    el.addEventListener('recognition-error', listener);
+    await abortedByAnotherWindow(el);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  for (const type of ['pointerdown', 'keydown']) {
+    it(`a ${type} here takes the microphone back`, async () => {
+      const el = await listening();
+      await abortedByAnotherWindow(el);
+      window.dispatchEvent(new Event(type));
+      window.dispatchEvent(new Event(type));
+      expect(el._state).toBe('listening');
+      expect(FakeRecognition.instances).toHaveLength(2);
+      expect(latestInstance().started).toBe(true);
+    });
+  }
+
+  it('input inside the shadow DOM counts', async () => {
+    // Captured on window, so a component that stops the
+    // event's propagation cannot hide it.
+    const el = await listening();
+    await abortedByAnotherWindow(el);
+    el.shadowRoot.querySelector('.toggle').dispatchEvent(
+      new Event('pointerdown', { bubbles: false, composed: true }),
+    );
+    expect(el._state).toBe('listening');
+  });
+
+  it('input does nothing in a window without focus', async () => {
+    const el = await listening();
+    await abortedByAnotherWindow(el);
+    focused = false;
+    window.dispatchEvent(new Event('keydown'));
+    expect(el._state).toBe('standby');
+    expect(FakeRecognition.instances).toHaveLength(1);
+  });
+
+  it('input starts nothing while listening or off', async () => {
+    const el = await listening();
+    window.dispatchEvent(new Event('keydown'));
+    expect(FakeRecognition.instances).toHaveLength(1);
+    el.toggle();
+    window.dispatchEvent(new Event('pointerdown'));
+    expect(el._state).toBe('inactive');
+    expect(FakeRecognition.instances).toHaveLength(1);
+  });
+
+  it('hiding the tab stops capture though focus says otherwise', async () => {
+    const el = await listening();
+    const rec = latestInstance();
+    visibility = 'hidden';
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(rec.stopped).toBe(true);
+    expect(el._state).toBe('standby');
+    await vi.advanceTimersByTimeAsync(_RESTART_DELAY_MS * 20);
+    expect(FakeRecognition.instances).toHaveLength(1);
+  });
+
+  it('showing the tab again resumes, once', async () => {
+    const el = await listening();
+    visibility = 'hidden';
+    document.dispatchEvent(new Event('visibilitychange'));
+    visibility = 'visible';
+    document.dispatchEvent(new Event('visibilitychange'));
+    // The focus event that comes with it when focus is real.
+    window.dispatchEvent(new Event('focus'));
+    expect(el._state).toBe('listening');
+    expect(FakeRecognition.instances).toHaveLength(2);
+  });
+
+  it('removal stops listening for input and visibility', async () => {
+    const el = await listening();
+    await abortedByAnotherWindow(el);
+    el.remove();
+    window.dispatchEvent(new Event('pointerdown'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(FakeRecognition.instances).toHaveLength(1);
   });
 });
 

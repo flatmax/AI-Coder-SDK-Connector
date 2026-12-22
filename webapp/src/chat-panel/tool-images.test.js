@@ -15,6 +15,11 @@
 //   5. **A collapsed subagent row previews its pictures on hover**, read
 //      only when hovered, placed where the message area has room, and gone
 //      when the pointer leaves or the tab changes.
+//   6. **A card whose tool answered with a picture shows it** — a `Read` of
+//      an image, a screenshot — on hovering its summary and in its open
+//      body. Read by transcript pointer through `history_image`, so a
+//      picture outside the repository (`/tmp/…`) shows too, and only once
+//      somebody looks.
 
 import { html, render } from 'lit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -25,10 +30,14 @@ import {
   blockImagePaths,
   hideImagePeek,
   loadToolImage,
+  loadToolRefImage,
+  noteToolResultImages,
+  refImageItems,
   renderImagePeek,
   renderToolImages,
   showImagePeek,
   toolImagePaths,
+  toolResultImageRefs,
 } from './tool-images.js';
 
 const ROOT = '/work/repo';
@@ -354,5 +363,223 @@ describe('a subagent row that wrote an image', () => {
     expect(panel._imagePeek).toBeUndefined();
     hideImagePeek(panel);
     expect(panel.requestUpdate).not.toHaveBeenCalled();
+  });
+});
+
+describe('a card whose tool answered with a picture', () => {
+  const REF = {
+    session_id: 'sess-1',
+    entry_uuid: 'u-reply',
+    block: 0,
+    item: 0,
+    media_type: 'image/png',
+    tool_use_id: 'toolu_read',
+  };
+
+  function readCard({ refs = [REF], path = '/tmp/silk/top_small.png' } = {}) {
+    return {
+      kind: 'tool',
+      block_id: 'toolu_read',
+      tool: { name: 'Read', input: { file_path: path } },
+      result: {
+        tool_use_id: 'toolu_read',
+        status: 'ok',
+        preview: '[image]',
+        files_modified: [],
+        ...(refs ? { image_refs: refs } : {}),
+      },
+    };
+  }
+
+  function rect({ top, bottom, left = 0, right = 600 }) {
+    return { top, bottom, left, right, width: right - left, height: bottom - top };
+  }
+
+  function drawCard(panel, block) {
+    const host = draw(html`
+      <div class="messages-wrapper">${renderToolCard(panel, block)}</div>
+    `);
+    host.querySelector('.messages-wrapper').getBoundingClientRect = () =>
+      rect({ top: 0, bottom: 800 });
+    host.querySelector('.tool-summary').getBoundingClientRect = () =>
+      rect({ top: 600, bottom: 620, left: 120 });
+    return host;
+  }
+
+  const hover = (host, type) =>
+    host.querySelector('.tool-summary').dispatchEvent(new MouseEvent(type));
+
+  it('previews it on hovering the summary, read by pointer once', async () => {
+    const panel = stubPanel({ _activeTabId: 'main', _imageRefData: new Map() });
+    const host = drawCard(panel, readCard());
+    const summary = host.querySelector('.tool-summary');
+    expect(summary.classList.contains('has-image-peek')).toBe(true);
+    // Nothing is read for a card nobody has pointed at.
+    expect(panel.rpcExtract).not.toHaveBeenCalled();
+
+    hover(host, 'mouseenter');
+    await settle();
+    // Through the transcript, with the fourth index, not through the repo:
+    // `/tmp/silk/…` is outside it and `Repo.get_file_base64` would refuse.
+    expect(panel.rpcExtract).toHaveBeenCalledTimes(1);
+    expect(panel.rpcExtract).toHaveBeenCalledWith(
+      'ClaudeCodeService.history_image', 'sess-1', 'u-reply', 0, 0,
+    );
+    const peek = draw(renderImagePeek(panel)).querySelector('.image-peek');
+    expect(peek.querySelector('img').getAttribute('src')).toBe(DATA_URI);
+    expect(peek.querySelector('figcaption').textContent).toBe('/tmp/silk/top_small.png');
+
+    hover(host, 'mouseleave');
+    expect(panel._imagePeek).toBeNull();
+    hover(host, 'mouseenter');
+    await settle();
+    expect(panel.rpcExtract).toHaveBeenCalledTimes(1);
+  });
+
+  it('names a picture inside the repository by its relative path', () => {
+    setRepoRoot(ROOT);
+    const panel = stubPanel({ _imageRefData: new Map() });
+    const host = drawCard(panel, readCard({ path: `${ROOT}/image-test/red.png` }));
+    hover(host, 'mouseenter');
+    expect(panel._imagePeek.items[0].label).toBe('image-test/red.png');
+  });
+
+  it('says why a picture cannot be shown', async () => {
+    const panel = stubPanel({
+      _imageRefData: new Map(),
+      rpcExtract: vi.fn(async () => ({ error: 'That message is no longer in the transcript' })),
+    });
+    const host = drawCard(panel, readCard());
+    hover(host, 'mouseenter');
+    await settle();
+    const peek = draw(renderImagePeek(panel)).querySelector('.image-peek');
+    expect(peek.querySelector('img')).toBeNull();
+    expect(peek.querySelector('figcaption').textContent)
+      .toBe('/tmp/silk/top_small.png: That message is no longer in the transcript');
+  });
+
+  it('draws thumbnails in the open body, with the lightbox', async () => {
+    const panel = stubPanel({ _imageRefData: new Map() });
+    const block = readCard();
+    panel._blockExpansion.set(block.block_id, true);
+    let host = drawCard(panel, block);
+    expect(host.querySelector('.tool-result-images .message-image-pending')).not.toBeNull();
+    await settle();
+    host = drawCard(panel, block);
+    const img = host.querySelector('.tool-result-images img.message-image');
+    expect(img.getAttribute('src')).toBe(DATA_URI);
+    expect(img.getAttribute('alt')).toBe('/tmp/silk/top_small.png');
+  });
+
+  it('draws no thumbnail on a closed card, and reads nothing', () => {
+    const panel = stubPanel({ _imageRefData: new Map() });
+    const host = drawCard(panel, readCard());
+    expect(host.querySelector('.tool-result-images')).toBeNull();
+    expect(panel.rpcExtract).not.toHaveBeenCalled();
+  });
+
+  it('is an ordinary summary when the tool answered in words', () => {
+    const panel = stubPanel();
+    const host = drawCard(panel, readCard({ refs: null }));
+    expect(host.querySelector('.tool-summary').className).toBe('tool-summary');
+    hover(host, 'mouseenter');
+    expect(panel._imagePeek).toBeUndefined();
+  });
+
+  it("finds a live card's pointers by its id, whenever they arrived", () => {
+    const panel = stubPanel({ _imageRefData: new Map() });
+    // The pointers can beat the result: the card exists, its result does not.
+    expect(noteToolResultImages(panel, [REF])).toBe(true);
+    const pending = { kind: 'tool', block_id: 'toolu_read', tool: { name: 'Read', input: {} } };
+    expect(toolResultImageRefs(panel, pending)).toEqual([REF]);
+    const host = drawCard(panel, readCard({ refs: null }));
+    expect(host.querySelector('.tool-summary').classList.contains('has-image-peek')).toBe(true);
+  });
+
+  it('labels a screenshot by its tool, numbered when there are several', () => {
+    const panel = stubPanel({ _imageRefData: new Map() });
+    const block = {
+      kind: 'tool',
+      block_id: 'toolu_shot',
+      tool: { name: 'mcp__chrome-devtools__take_screenshot', input: {} },
+      result: {
+        tool_use_id: 'toolu_shot',
+        status: 'ok',
+        image_refs: [
+          { ...REF, tool_use_id: 'toolu_shot', item: 1 },
+          { ...REF, tool_use_id: 'toolu_shot', item: 3 },
+        ],
+      },
+    };
+    const host = drawCard(panel, block);
+    hover(host, 'mouseenter');
+    expect(panel._imagePeek.items.map((item) => item.label)).toEqual([
+      'take_screenshot (1 of 2)',
+      'take_screenshot (2 of 2)',
+    ]);
+  });
+});
+
+describe('noteToolResultImages', () => {
+  const ref = (item, id = 't1') => ({
+    session_id: 's', entry_uuid: 'u', block: 0, item, tool_use_id: id,
+  });
+
+  it('keeps pointers by card, each once', () => {
+    const panel = stubPanel();
+    expect(noteToolResultImages(panel, [ref(0), ref(1, 't2')])).toBe(true);
+    // A retried mirror batch announces the same pointer again.
+    expect(noteToolResultImages(panel, [ref(0)])).toBe(false);
+    expect(panel._toolResultImageRefs.get('t1')).toEqual([ref(0)]);
+    expect(panel._toolResultImageRefs.get('t2')).toEqual([ref(1, 't2')]);
+  });
+
+  it('ignores what names no card or no picture', () => {
+    const panel = stubPanel();
+    expect(noteToolResultImages(panel, [
+      null,
+      { session_id: 's', entry_uuid: 'u', block: 0 },
+      { tool_use_id: 't1' },
+    ])).toBe(false);
+    expect(noteToolResultImages(panel, 'nope')).toBe(false);
+  });
+});
+
+describe('loadToolRefImage', () => {
+  const REF = { session_id: 's', entry_uuid: 'u', block: 2, item: 1 };
+
+  it('reads once, into the pointer cache, under a key with the item', async () => {
+    const panel = stubPanel({ _imageRefData: new Map() });
+    const first = loadToolRefImage(panel, REF);
+    // Pending before the await, so a repaint does not start a second read.
+    expect(panel._imageRefData.get('s|u|2|1')).toEqual({ pending: true });
+    loadToolRefImage(panel, REF);
+    await first;
+    expect(panel.rpcExtract).toHaveBeenCalledTimes(1);
+    expect(panel._imageRefData.get('s|u|2|1')).toEqual({ dataUri: DATA_URI });
+    expect(panel.requestUpdate).toHaveBeenCalled();
+  });
+
+  it('keeps a rejected read as a failure', async () => {
+    const panel = stubPanel({
+      _imageRefData: new Map(),
+      rpcExtract: vi.fn(async () => { throw new Error('socket closed'); }),
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await loadToolRefImage(panel, REF);
+    expect(panel._imageRefData.get('s|u|2|1')).toEqual({ error: 'socket closed' });
+  });
+
+  it('waits for a connection instead of caching a failure', async () => {
+    const panel = stubPanel({ _imageRefData: new Map(), rpcConnected: false });
+    await loadToolRefImage(panel, REF);
+    expect(panel._imageRefData.size).toBe(0);
+  });
+});
+
+describe('refImageItems', () => {
+  it('drops what is not a pointer', () => {
+    expect(refImageItems([null, { block: 0 }], 'x')).toEqual([]);
+    expect(refImageItems(undefined, 'x')).toEqual([]);
   });
 });

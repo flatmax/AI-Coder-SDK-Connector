@@ -103,6 +103,9 @@ class FakeSession:
         # list, and a session that has heard nothing has heard nothing about
         # zero windows rather than about an unknown number of them.
         self.rate_limits = []
+        # Nothing running in the background, which the real property reports
+        # as an empty list rather than None.
+        self.background_tasks = []
         # No priced result and no connect, so no cost and no clock.
         self.session_usage = {
             "total_cost_usd": None,
@@ -498,6 +501,83 @@ async def seed_image(service, session_id, *, source=None, tag="img"):
         ],
     )
     return entry_uuid
+
+
+async def seed_read_of_an_image(service, session_id, *, subpath=None):
+    """A ``Read`` of a picture and its answer, the shape the CLI writes.
+
+    The image sits inside the ``tool_result``'s own content list, after
+    nothing — the CLI's ``Read`` answers with the picture alone. Returns
+    the reply entry's uuid. Measured off real transcripts on 2026-12-13.
+    """
+    key = {"project_key": service._session_project_key(), "session_id": session_id}
+    if subpath is not None:
+        key["subpath"] = subpath
+    reply_uuid = f"{session_id}-read-reply"
+    await service.session_store.append(
+        key,
+        [
+            {
+                "type": "user",
+                "uuid": f"{session_id}-ask",
+                "parentUuid": None,
+                "timestamp": "2026-08-16T00:00:10.000Z",
+                "sessionId": session_id,
+                "cwd": str(service._repo_root),
+                "message": {"role": "user", "content": "what is in the picture"},
+            },
+            {
+                "type": "assistant",
+                "uuid": f"{session_id}-read",
+                "parentUuid": f"{session_id}-ask",
+                "timestamp": "2026-08-16T00:00:11.000Z",
+                "sessionId": session_id,
+                "cwd": str(service._repo_root),
+                "message": {
+                    "id": f"msg_{session_id}_read",
+                    "role": "assistant",
+                    "model": "claude-opus-5",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "toolu_read",
+                            "name": "Read",
+                            "input": {"file_path": "/tmp/silk/top_small.png"},
+                        }
+                    ],
+                    "usage": {"input_tokens": 40, "output_tokens": 9},
+                },
+            },
+            {
+                "type": "user",
+                "uuid": reply_uuid,
+                "parentUuid": f"{session_id}-read",
+                "timestamp": "2026-08-16T00:00:12.000Z",
+                "sessionId": session_id,
+                "cwd": str(service._repo_root),
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "toolu_read",
+                            "content": [
+                                {
+                                    "type": "image",
+                                    "source": {
+                                        "type": "base64",
+                                        "media_type": "image/png",
+                                        "data": "cGl4",
+                                    },
+                                }
+                            ],
+                        }
+                    ],
+                },
+            },
+        ],
+    )
+    return reply_uuid
 
 
 async def seed_subagent(
@@ -1566,6 +1646,80 @@ class TestUserMessageImages:
         )
 
 
+class TestToolResultImages:
+    """Pictures a tool answered with, pointed at once the CLI has written them.
+
+    ``toolResult`` goes out from the SDK's message, before the reply entry
+    exists, so like a pasted image the pointer follows as its own event
+    (``specs5/5-webapp/chat.md`` § Tool Result Images).
+    """
+
+    @pytest.fixture
+    def mirroring(self, service):
+        service.session.active_request_id = REQUEST_ID
+        return service
+
+    async def test_a_read_of_a_picture_is_pointed_at(self, mirroring, events):
+        reply_uuid = await seed_read_of_an_image(mirroring, "sess-1")
+        await finish_turns(mirroring)
+
+        name, request_id, payload = events.call_of("toolResultImages")
+        assert name == "toolResultImages"
+        assert request_id == REQUEST_ID
+        assert payload["image_refs"] == [
+            {
+                "session_id": "sess-1",
+                "entry_uuid": reply_uuid,
+                "block": 0,
+                "item": 0,
+                "media_type": "image/png",
+                "tool_use_id": "toolu_read",
+            }
+        ]
+
+    async def test_no_bytes_travel_with_the_pointer(self, mirroring, events):
+        await seed_read_of_an_image(mirroring, "sess-1")
+        await finish_turns(mirroring)
+        assert "cGl4" not in str(events.payload_of("toolResultImages"))
+
+    async def test_it_is_not_announced_as_a_paste(self, mirroring, events):
+        await seed_read_of_an_image(mirroring, "sess-1")
+        await finish_turns(mirroring)
+        assert "userMessageImages" not in events.names()
+
+    async def test_a_subagents_tool_result_is_pointed_at(self, mirroring, events):
+        """Its card is on screen like any other, and `history_image` searches
+        the subagent transcripts, so the parent session's id resolves it."""
+        await seed_read_of_an_image(
+            mirroring, "sess-1", subpath="subagents/agent-a1"
+        )
+        await finish_turns(mirroring)
+        refs = events.payload_of("toolResultImages")["image_refs"]
+        assert [(r["session_id"], r["tool_use_id"]) for r in refs] == [
+            ("sess-1", "toolu_read")
+        ]
+
+    async def test_a_transcript_the_lookup_never_searches_says_nothing(
+        self, mirroring, events
+    ):
+        """A pointer `history_image` cannot resolve is worse than none."""
+        await seed_read_of_an_image(mirroring, "sess-1", subpath="elsewhere/x")
+        await finish_turns(mirroring)
+        assert "toolResultImages" not in events.names()
+
+    async def test_nothing_is_announced_outside_a_turn(self, service, events):
+        service.session.active_request_id = None
+        await seed_read_of_an_image(service, "sess-1")
+        await finish_turns(service)
+        assert "toolResultImages" not in events.names()
+
+    async def test_a_text_only_result_says_nothing(self, mirroring, events):
+        await seed_transcript(mirroring, "sess-1")
+        await finish_turns(mirroring)
+        assert "toolResultImages" not in events.names()
+
+
+
 # ---------------------------------------------------------------------------
 # Event dispatch
 # ---------------------------------------------------------------------------
@@ -1726,6 +1880,69 @@ class TestEventDispatch:
         svc.session = FakeSession()
         await send(svc)
         assert len(svc.session.turns) == 1
+
+
+class TestWakeTurnHousekeeping:
+    """A turn the session started for main's reply to a wake-up.
+
+    Nothing calls ``_run_turn`` for one — main answered a ``Monitor`` event or
+    a finished background command with nobody's turn waiting — so its result
+    is the only cue the service gets to do what ``_run_turn``'s ``finally``
+    does for a user turn (``session.py`` § ``_open_wake_turn``).
+    """
+
+    WAKE_ID = "wake-0123456789ab"
+
+    async def wake_footer(self, service, **extra):
+        emit = service._emitter(self.WAKE_ID)
+        await emit(Event("streamComplete", {"response": "got it", "wake": True, **extra}))
+
+    def test_the_session_can_start_a_turn_of_its_own(self, tmp_path, events):
+        """Wired at construction, which the fake session replaces — so this
+        builds a service and keeps the real one."""
+        svc = ClaudeCodeService(
+            FakeConfig(tmp_path), event_callback=events, engine_config=EngineConfig()
+        )
+        emit = svc.session._turn_emitter(self.WAKE_ID)
+        asyncio.run(emit(Event("wakeTurnStarted", {"summary": None})))
+        assert events.calls == [("wakeTurnStarted", self.WAKE_ID, {"summary": None})]
+
+    async def test_its_result_runs_the_post_turn_housekeeping(self, service, events):
+        await self.wake_footer(service)
+        assert events.names().count("postResponseComplete") == 1
+        assert events.call_of("postResponseComplete")[1] == self.WAKE_ID
+
+    async def test_a_later_result_for_it_does_not_repeat_it(self, service, events):
+        """A wake turn that spawned a subagent goes on like any turn that
+        did; only the result that ends the background run repeats it."""
+        await self.wake_footer(
+            service, continuation=True, background_finished=False
+        )
+        assert "postResponseComplete" not in events.names()
+
+    async def test_its_result_sweeps_a_dialog_it_left_open(self, service):
+        service.session.active_request_id = self.WAKE_ID
+        gate = asyncio.create_task(
+            service.permissions.can_use_tool(
+                "Bash", {"command": "ls"}, FakePermissionContext()
+            )
+        )
+        for _ in range(500):
+            if service.permissions.pending():
+                break
+            await asyncio.sleep(0.002)
+
+        service.session.active_request_id = None
+        await self.wake_footer(service)
+
+        result = await asyncio.wait_for(gate, timeout=1)
+        assert type(result).__name__ == "PermissionResultDeny"
+        assert service.permissions.pending() == []
+
+    async def test_a_user_turns_result_is_not_mistaken_for_one(self, service, events):
+        """Its housekeeping already runs when `run_turn` returns."""
+        await send(service)
+        assert events.names().count("postResponseComplete") == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1931,6 +2148,10 @@ class TestState:
             "streaming_active",
             "active_streams",
             "compaction",
+            # What the engine is running in the background, for the LED
+            # row's indicator: a reload while a monitor runs would otherwise
+            # learn of it only when the set next changes.
+            "background_tasks",
             "rate_limit",
             "permission_mode",
             # The postures this engine accepts, so the selector can offer
@@ -1965,6 +2186,22 @@ class TestState:
         service.session.rate_limit = {"status": "allowed_warning", "utilization": 0.9}
         state = await service.get_current_state()
         assert state["rate_limit"]["utilization"] == 0.9
+
+    async def test_the_snapshot_carries_what_runs_in_the_background(self, service):
+        """The CLI reports the set only when it changes, and a monitor can
+        run for hours without changing it."""
+        assert (await service.get_current_state())["background_tasks"] == []
+        running = [
+            {
+                "task_id": "b1",
+                "task_type": "local_bash",
+                "description": "probe",
+                "subagent_type": None,
+            }
+        ]
+        service.session.background_tasks = running
+        state = await service.get_current_state()
+        assert state["background_tasks"] == running
 
     async def test_current_state_reports_the_engine_as_not_yet_ready(self, service):
         state = await service.get_current_state()
@@ -3792,6 +4029,44 @@ class TestImagesAreFetchedOneAtATime:
             pointer["session_id"], pointer["entry_uuid"], pointer["block"]
         )
         assert answer == {"data_uri": "data:image/png;base64,aGk="}
+
+    async def test_a_tool_cards_pointer_resolves_to_the_bytes(
+        self, wired, session_id
+    ):
+        """The Read card's round trip: its result names the picture by
+        pointer, and the pointer's `item` reaches inside the result."""
+        await seed_read_of_an_image(wired, session_id)
+        messages = await wired.history_load(session_id)
+        card = next(
+            block
+            for m in messages
+            for block in m.get("blocks") or []
+            if block.get("kind") == "tool"
+        )
+        pointer = card["result"]["image_refs"][0]
+        assert pointer["tool_use_id"] == "toolu_read"
+        assert card["result"]["preview"] == "[image]"
+        answer = await wired.history_image(
+            pointer["session_id"],
+            pointer["entry_uuid"],
+            pointer["block"],
+            pointer["item"],
+        )
+        assert answer == {"data_uri": "data:image/png;base64,cGl4"}
+
+    async def test_an_item_past_the_end_of_a_result_is_an_error(
+        self, wired, session_id
+    ):
+        uuid = await seed_read_of_an_image(wired, session_id)
+        answer = await wired.history_image(session_id, uuid, 0, 3)
+        assert answer["error"] == "That tool result no longer has that image"
+
+    async def test_an_item_into_a_block_that_is_not_a_result_is_an_error(
+        self, wired, session_id
+    ):
+        uuid = await seed_image(wired, session_id)
+        answer = await wired.history_image(session_id, uuid, 1, 0)
+        assert answer["error"] == "That tool result no longer has that image"
 
     async def test_a_url_source_is_handed_back_as_the_url(self, wired, session_id):
         uuid = await seed_image(

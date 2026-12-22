@@ -346,10 +346,23 @@ export function scrollToCurrentMatch(panel) {
   const msgIndex = matches[idx];
   const root = panel.shadowRoot;
   if (!root) return;
-  const container = root.querySelector('.messages');
   const card = root.querySelector(
     `.message-card[data-msg-index="${msgIndex}"]`,
   );
+  centerInMessages(panel, card);
+}
+
+/**
+ * Scroll `.messages` so `card` sits in the middle of it.
+ *
+ * Shared by search and by the background-work chip, which opens the card a
+ * command was started from (background-tasks.js). The reasoning is the one
+ * above: `scrollTo` on the container, with `scrollIntoView` after it only
+ * for observability. `card` may be any element inside the list, not just a
+ * message card.
+ */
+export function centerInMessages(panel, card) {
+  const container = panel?.shadowRoot?.querySelector('.messages');
   if (!container || !card) return;
   if (typeof container.getBoundingClientRect !== 'function') return;
   if (typeof card.getBoundingClientRect !== 'function') return;

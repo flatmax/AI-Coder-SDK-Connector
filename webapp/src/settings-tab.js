@@ -59,6 +59,20 @@ import {
   speechLanguageName,
   speechLanguageOverride,
 } from './speech-language.js';
+import {
+  ENGINE_BROWSER,
+  ENGINE_WHISPER,
+  SPEECH_ENGINE_CHANGED,
+  browserRecognitionCtor,
+  dictationEngine,
+  microphoneCaptureSupported,
+  refreshWhisperStatus,
+  setSpeechEngineChoice,
+  speechEngineChoice,
+  speechEngineEvents,
+  speechEngineFallbackReason,
+  whisperStatus,
+} from './speech-engine.js';
 import { isSpeechSynthesisSupported } from './speech-synthesis.js';
 import { SpeechToText } from './speech-to-text.js';
 
@@ -541,6 +555,12 @@ export class SettingsTab extends RpcMixin(LitElement) {
      * `_renderSpeechLanguagePanel`.
      */
     _speechLang: { type: String, state: true },
+    /**
+     * Bumped when the dictation engine's availability or choice
+     * changes, to redraw `_renderDictationEnginePanel`. The state
+     * itself lives in speech-engine.js.
+     */
+    _speechEngineTick: { type: Number, state: true },
   };
 
   static styles = css`
@@ -1101,10 +1121,13 @@ export class SettingsTab extends RpcMixin(LitElement) {
     // Bound so add/removeEventListener find the same reference.
     this._onModelChanged = this._onModelChanged.bind(this);
     this._onEngineChanged = this._onEngineChanged.bind(this);
+    this._speechEngineTick = 0;
+    this._onSpeechEngineChanged = () => { this._speechEngineTick += 1; };
   }
 
   connectedCallback() {
     super.connectedCallback();
+    speechEngineEvents.addEventListener(SPEECH_ENGINE_CHANGED, this._onSpeechEngineChanged);
     // Another window's switch. The window that made the call has the answer in
     // its reply and does not need this, but it arrives there too and says the
     // same thing, so no guard is needed.
@@ -1113,6 +1136,7 @@ export class SettingsTab extends RpcMixin(LitElement) {
   }
 
   disconnectedCallback() {
+    speechEngineEvents.removeEventListener(SPEECH_ENGINE_CHANGED, this._onSpeechEngineChanged);
     window.removeEventListener('model-changed', this._onModelChanged);
     window.removeEventListener('engine-changed', this._onEngineChanged);
     if (this._flashTimer) {
@@ -2482,6 +2506,7 @@ export class SettingsTab extends RpcMixin(LitElement) {
       ${this._renderModelPanel()}
       ${this._renderConsultantPanel()}
       ${this._renderSpeechLanguagePanel()}
+      ${this._renderDictationEnginePanel()}
 
       ${this._renderPreferenceCards()}
 
@@ -3065,6 +3090,84 @@ export class SettingsTab extends RpcMixin(LitElement) {
       event.target.value = stored;
       this._emitToast(
         'Could not save the speech language — this browser is blocking local storage.',
+        'warning',
+      );
+    }
+  }
+
+  /**
+   * Which recogniser dictation uses: local Whisper on the host, or the
+   * browser's speech service (Microsoft's cloud in Edge, Google's in
+   * Chrome). `specs5/5-webapp/settings.md` § Dictation Engine.
+   *
+   * A panel for the same reasons as the speech language: per browser,
+   * no config file, effective from the next utterance. Says what is in
+   * use as well as what was chosen, because the two differ whenever
+   * Whisper cannot run here, and a choice that silently is not the one
+   * in force is the mismatch this exists to prevent.
+   */
+  _renderDictationEnginePanel() {
+    // Read so Lit redraws on availability changes.
+    void this._speechEngineTick;
+    if (!browserRecognitionCtor() && !microphoneCaptureSupported()) return '';
+    const choice = speechEngineChoice();
+    const inUse = dictationEngine();
+    const whisper = whisperStatus();
+    const fallback = speechEngineFallbackReason();
+    const names = {
+      [ENGINE_WHISPER]: `Whisper on this machine${whisper.model ? ` (${whisper.model})` : ''}`,
+      [ENGINE_BROWSER]: 'Browser speech service',
+    };
+    return html`
+      <div class="model-panel speech-engine-panel" role="group" aria-label="Dictation engine">
+        <div class="model-head">
+          <span class="model-title">🎤 Dictation engine</span>
+          <select
+            class="model-select speech-engine-select"
+            .value=${choice}
+            autocomplete="off"
+            aria-label="Dictation engine"
+            title="Which speech recogniser the microphone button uses"
+            @change=${(e) => this._onSpeechEngineSelect(e)}
+          >
+            <option value=${ENGINE_WHISPER} ?selected=${choice === ENGINE_WHISPER}>
+              Whisper — local, private
+            </option>
+            <option value=${ENGINE_BROWSER} ?selected=${choice === ENGINE_BROWSER}>
+              Browser — cloud speech service
+            </option>
+          </select>
+        </div>
+        <div class="model-resolved speech-engine-resolved">
+          in use → ${inUse ? names[inUse] : 'none — dictation is unavailable here'}
+        </div>
+        ${fallback
+          ? html`<p class="model-note speech-engine-fallback">
+              Not ${names[choice]}: ${fallback}.
+              ${choice === ENGINE_WHISPER && !whisper.known
+                ? html`<button class="retired-dismiss"
+                    @click=${() => refreshWhisperStatus()}>Check again</button>`
+                : ''}
+            </p>`
+          : ''}
+        <p class="model-note">
+          Whisper runs on the machine serving AIC⚡DC, so your voice never
+          leaves it; the model is set in <code>app.json</code>'s
+          <code>speech</code> section. The browser's service streams your
+          audio to Microsoft (Edge) or Google (Chrome). Stored in this
+          browser only.
+        </p>
+      </div>
+    `;
+  }
+
+  _onSpeechEngineSelect(event) {
+    const asked = event.target.value;
+    const stored = setSpeechEngineChoice(asked);
+    if (stored !== asked) {
+      event.target.value = stored;
+      this._emitToast(
+        'Could not save the dictation engine — this browser is blocking local storage.',
         'warning',
       );
     }

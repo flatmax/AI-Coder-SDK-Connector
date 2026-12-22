@@ -514,6 +514,9 @@ class ClaudeCodeService:
             hooks=hooks,
             mcp_servers=mcp_servers,
             session_store=self.session_store,
+            # For main's reply to a wake-up with no turn waiting on it, which
+            # the session gives a request id of its own and nothing here sent.
+            turn_emitter=self._emitter,
         )
         # When a run of failed mirror appends stops being bad luck. Handed
         # over as a callable, not a number, so an edited `app.json` takes on
@@ -1285,6 +1288,10 @@ class ClaudeCodeService:
             # seconds of apparently hung UI, which is the failure the
             # indicator exists to prevent.
             "compaction": self.session.compaction_state,
+            # Monitors, backgrounded commands and background subagents still
+            # running. The CLI reports the set only when it changes, and a
+            # monitor on a quiet log can go hours without changing it.
+            "background_tasks": self.session.background_tasks,
             # The last rate-limit record, for the HUD's Rate limits section.
             # None until the CLI sends one, which it does on a status change
             # rather than per turn — so unlike `compaction` above, this is
@@ -3066,7 +3073,11 @@ class ClaudeCodeService:
         return {"errors": records}
 
     async def history_image(
-        self, session_id: str, entry_uuid: str, block: int
+        self,
+        session_id: str,
+        entry_uuid: str,
+        block: int,
+        item: int | None = None,
     ) -> dict[str, Any]:
         """One image out of a past prompt, as a data URI.
 
@@ -3077,6 +3088,9 @@ class ClaudeCodeService:
 
         Unrestricted, like the rest of reading history: an image the agent
         was shown is part of what a reviewer needs to see.
+
+        ``item`` reaches an image inside a tool result — a ``Read`` of a
+        picture, a screenshot — whose pointers carry one; a prompt's do not.
         """
         if not session_id:
             return {"error": "A session ID is required"}
@@ -3094,6 +3108,7 @@ class ClaudeCodeService:
                 str(self._repo_root),
                 entry_uuid=entry_uuid,
                 block=int(block),
+                item=None if item is None else int(item),
             )
         except history.ImageUnavailable as exc:
             return {"error": str(exc)}
@@ -3348,7 +3363,7 @@ class ClaudeCodeService:
         task.add_done_callback(self._turn_tasks.discard)
 
     def _on_entries_mirrored(self, key: Any, entries: list[Any]) -> None:
-        """Announce image pointers for a user entry the mirror just took.
+        """Announce image pointers for user entries the mirror just took.
 
         The second half of the ``userMessage`` broadcast. That one goes out
         before the turn starts, when the pasted images have no addresses yet
@@ -3358,15 +3373,24 @@ class ClaudeCodeService:
         collaborator seeing the text immediately and the thumbnails a moment
         later is right, and seeing neither until the CLI has flushed is not.
 
-        Only the main transcript, and only inside a turn. A subagent's
-        prompt is not a user message in anybody's chat, and entries mirrored
-        with no turn in flight are a resume or a re-import replaying history
-        that every client already reads through ``history_load``.
+        Images a tool answered with — a ``Read`` of a picture, a browser
+        screenshot — travel the same way, as ``toolResultImages``. The
+        ``toolResult`` event goes out from the SDK's message, before the CLI
+        has written the entry, so it has no address to give either. Each
+        pointer names its ``tool_use_id`` and the browser attaches it to
+        that card whichever of the two arrives first.
+
+        Only inside a turn: entries mirrored with no turn in flight are a
+        resume or a re-import replaying history that every client already
+        reads through ``history_load``. Prompt images only from the main
+        transcript, because a subagent's prompt is not a user message in
+        anybody's chat. Tool-result images from subagent transcripts too:
+        their cards are on screen like any other.
 
         Called from the store on the loop thread, so this stays synchronous
         and hands the actual send to a task.
         """
-        if not isinstance(key, dict) or key.get("subpath") is not None:
+        if not isinstance(key, dict):
             return
         session_id = key.get("session_id")
         if not isinstance(session_id, str) or not session_id:
@@ -3377,26 +3401,39 @@ class ClaudeCodeService:
 
         from aic_dc.claude_code import history
 
+        main = key.get("subpath") is None
+        # A pointer is resolved by searching the main transcript and then
+        # the subagent ones, so an entry anywhere else is not announced.
+        findable = main or history.is_subagent_subpath(key.get("subpath"))
+        if not findable:
+            return
+
         refs: list[dict[str, Any]] = []
+        tool_refs: list[dict[str, Any]] = []
         for entry in entries:
             if not isinstance(entry, dict) or entry.get("type") != "user":
                 continue
             content = (entry.get("message") or {}).get("content")
             uuid = entry.get("uuid")
-            refs.extend(
-                history.image_refs_for_entry(
-                    content, session_id, uuid if isinstance(uuid, str) else ""
-                )
-            )
-        if not refs:
-            # The overwhelmingly common case — every turn's entries pass
-            # through here and almost none of them carry an image.
-            return
+            uuid = uuid if isinstance(uuid, str) else ""
+            if main:
+                refs.extend(history.image_refs_for_entry(content, session_id, uuid))
+            # Pointers carry the parent session's id even for a subagent's
+            # entry: `load_image` searches the subagent transcripts under it.
+            tool_refs.extend(history.tool_result_image_refs(content, session_id, uuid))
 
-        self._dispatch_soon(
-            Event("userMessageImages", {"image_refs": refs}),
-            request_id,
-        )
+        # Neither is the overwhelmingly common case — every turn's entries
+        # pass through here and almost none of them carry an image.
+        if refs:
+            self._dispatch_soon(
+                Event("userMessageImages", {"image_refs": refs}),
+                request_id,
+            )
+        if tool_refs:
+            self._dispatch_soon(
+                Event("toolResultImages", {"image_refs": tool_refs}),
+                request_id,
+            )
 
     def _slash_response(self, message: str) -> dict[str, Any] | None:
         """Intercept a leading `/command` that must not reach the engine.
@@ -3631,7 +3668,32 @@ class ClaudeCodeService:
             # be there when it does.
             if isinstance(event.payload, dict):
                 self._turn_footers[request_id] = event.payload
+            await self._post_response_for_wake(event.payload, request_id)
             await self._post_response_for_background(event.payload, request_id)
+
+    async def _post_response_for_wake(self, payload: Any, request_id: str) -> None:
+        """Do for a wake turn what ``_run_turn``'s ``finally`` does for a user's.
+
+        Main answering a wake-up with nobody's turn waiting gets a turn the
+        session started itself (``session.py`` § ``_open_wake_turn``), so no
+        ``_run_turn`` is there to sweep the dialogs it left open or to refresh
+        the Context tab and file tree after the files it may have edited. Its
+        first result is the cue; any later one is a continuation, which
+        :meth:`_post_response_for_background` already handles.
+        """
+        if (
+            not isinstance(payload, dict)
+            or not payload.get("wake")
+            or payload.get("continuation")
+        ):
+            return
+        try:
+            await self.permissions.cancel_for_turn(request_id, spare_subagents=True)
+        except Exception:
+            logger.exception(
+                "Could not sweep pending permissions for wake turn %s", request_id
+            )
+        await self._post_response(request_id)
 
     async def _post_response_for_background(
         self, payload: Any, request_id: str

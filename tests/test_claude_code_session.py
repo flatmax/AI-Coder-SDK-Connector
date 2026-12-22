@@ -2413,6 +2413,292 @@ class TestTurnRouting:
 
 
 # ---------------------------------------------------------------------------
+# A wake-up after the turn that armed it has finished
+# ---------------------------------------------------------------------------
+
+
+def bash_notification(task_id="bash-1", summary='Background command "sleep 8" completed (exit code 0)'):
+    """A backgrounded command finishing, as the CLI reported it on 2026-12-17."""
+    return TaskNotificationMessage(
+        subtype="task_notification",
+        data={},
+        task_id=task_id,
+        status="completed",
+        output_file=f"/tmp/{task_id}.output",
+        summary=summary,
+        uuid="u4",
+        session_id="sess-1",
+        tool_use_id=f"toolu_{task_id}",
+    )
+
+
+class TestWakeTurns:
+    """Main answering something nobody sent, after every turn has settled.
+
+    A ``Monitor`` event, a backgrounded ``Bash`` command finishing, a monitor
+    expiring: the CLI wakes main for each, and main replies — often with tool
+    calls that edit files. Measured with ``scripts/probe_monitor_wake.py``
+    on 2026-12-17, a Monitor event arrives as a fresh ``init``, then the reply
+    and a result, with no message saying what woke it; a background command
+    is preceded by its ``task_notification``.
+
+    Routed to the turn that armed it, the reply went to a request the browser
+    had already torn down, which dropped every event of it: nine tool calls
+    and two edited files appeared only on reload
+    (``specs5/known-issues.md``). Such a reply is now a turn of its own, under
+    a request id the server mints and announces.
+    """
+
+    WAKE_PREFIX = "wake-"
+
+    @pytest.fixture
+    async def engine(self, tmp_path):
+        self.wake_events: dict[str, list[Event]] = {}
+
+        def turn_emitter(request_id):
+            events = self.wake_events.setdefault(request_id, [])
+
+            async def emit(event):
+                events.append(event)
+
+            return emit
+
+        session = EngineSession(
+            tmp_path,
+            EngineConfig(),
+            clock=lambda: "2026-12-17T00:00:00Z",
+            turn_emitter=turn_emitter,
+        )
+        await session.connect()
+        yield session
+        await session.disconnect()
+
+    def armed(self):
+        """A turn that starts a Monitor and settles."""
+        return [
+            DEFAULT_MESSAGES[0],
+            AssistantMessage(
+                content=[
+                    ToolUseBlock(
+                        id="toolu_mon",
+                        name="Monitor",
+                        input={"command": "tail -F x", "description": "probe"},
+                    )
+                ],
+                model="m",
+                message_id="msg_arm",
+            ),
+            task_started("mon-1", task_type="local_bash", agent_id=""),
+            AssistantMessage(content=[TextBlock(text="armed")], model="m", message_id="m1"),
+            result_message(total_cost_usd=0.10),
+        ]
+
+    @staticmethod
+    def reply(text="got it", cost=0.13):
+        return [
+            DEFAULT_MESSAGES[0],
+            AssistantMessage(content=[TextBlock(text=text)], model="m", message_id="msg_w"),
+            result_message(total_cost_usd=cost),
+        ]
+
+    async def run(self, engine, script):
+        events: list[Event] = []
+
+        async def emit(event):
+            events.append(event)
+
+        client_of(engine).messages = script
+        await engine.run_turn(text_turn(), emit)
+        if engine._drain is not None:
+            await engine._drain
+        return events
+
+    def woken(self):
+        assert len(self.wake_events) == 1, self.wake_events
+        [(request_id, events)] = self.wake_events.items()
+        return request_id, events
+
+    async def test_a_monitor_event_gets_a_turn_of_its_own(self, engine):
+        first = await self.run(engine, self.armed() + self.reply())
+        request_id, events = self.woken()
+        assert request_id.startswith(self.WAKE_PREFIX)
+        assert request_id != REQUEST_ID
+        assert events[0].name == "wakeTurnStarted"
+        chunks = [e.payload.get("content") for e in events if e.name == "streamChunk"]
+        assert "got it" in chunks
+        footers = [e.payload for e in events if e.name == "streamComplete"]
+        assert len(footers) == 1
+        assert footers[0].get("continuation") is None
+        assert footers[0]["wake"] is True
+        # Nothing of it reached the turn that armed the monitor.
+        assert "got it" not in str([e.payload for e in first])
+        assert len([e for e in first if e.name == "streamComplete"]) == 1
+
+    async def test_a_monitor_event_says_nothing_about_itself(self, engine):
+        """The stream carries no summary for one, so none is invented."""
+        await self.run(engine, self.armed() + self.reply())
+        _, events = self.woken()
+        assert events[0].payload["summary"] is None
+
+    async def test_a_finished_command_is_named_by_its_notification(self, engine):
+        """The notification routes to the retired turn and is dropped there,
+        so its summary has to be caught on the way past."""
+        notice = bash_notification("mon-1")
+        await self.run(engine, self.armed() + [task_updated("mon-1"), notice] + self.reply())
+        _, events = self.woken()
+        assert events[0].payload["summary"] == notice.summary
+        assert events[0].payload["task_id"] == "mon-1"
+
+    async def test_a_notification_names_only_the_wake_up_that_follows_it(self, engine):
+        await self.run(
+            engine,
+            self.armed()
+            + [bash_notification("mon-1")]
+            + self.reply("first", 0.12)
+            + self.reply("second", 0.14),
+        )
+        summaries = [
+            events[0].payload["summary"] for events in self.wake_events.values()
+        ]
+        assert summaries == [bash_notification().summary, None]
+
+    async def test_each_wake_up_is_its_own_turn(self, engine):
+        await self.run(engine, self.armed() + self.reply("one", 0.12) + self.reply("two", 0.15))
+        assert len(self.wake_events) == 2
+
+    async def test_a_wake_up_is_priced_from_its_own_start(self, engine):
+        await self.run(engine, self.armed() + self.reply(cost=0.13))
+        _, events = self.woken()
+        footer = [e.payload for e in events if e.name == "streamComplete"][0]
+        assert footer["turn_cost_usd"] == pytest.approx(0.03)
+
+    async def test_a_turn_still_following_a_subagent_keeps_its_follow_ups(self, engine):
+        """Not every unprompted reply is a new turn: a subagent's report is
+        answered inside the turn that spawned it, which the browser still
+        holds open for exactly that."""
+        script = TestTurnRouting().spawn() + [task_notification()] + self.reply("audit done")
+        first = await self.run(engine, script)
+        assert self.wake_events == {}
+        closing = [e.payload for e in first if e.name == "streamComplete"][-1]
+        assert closing["continuation"] is True
+        assert "audit done" in closing["response"]
+
+    async def test_without_an_emitter_the_reply_is_routed_as_before(self, tmp_path):
+        session = EngineSession(tmp_path, EngineConfig(), clock=lambda: "t")
+        await session.connect()
+        try:
+            client_of(session).messages = self.armed() + self.reply()
+            await session.run_turn(text_turn())
+            await session._drain
+            assert session._main.request_id == REQUEST_ID
+        finally:
+            await session.disconnect()
+
+    async def pause_mid_wake(self, engine, tail):
+        """Arm, settle, and stop the drain partway into main's wake-up reply."""
+        hold = asyncio.Event()
+
+        async def pause():
+            await hold.wait()
+
+        script = self.armed() + [
+            DEFAULT_MESSAGES[0],
+            AssistantMessage(content=[TextBlock(text="partial")], model="m", message_id="msg_p"),
+            pause,
+        ] + tail
+        client_of(engine).messages = script
+        await engine.run_turn(text_turn())
+        for _ in range(20):
+            if self.wake_events:
+                break
+            await asyncio.sleep(0)
+        return self.woken()
+
+    async def test_a_wake_up_in_progress_is_replayed_as_the_live_stream(self, engine):
+        request_id, _ = await self.pause_mid_wake(engine, [])
+        streams = engine.active_streams()
+        assert [s["request_id"] for s in streams] == [request_id]
+        assert not streams[0].get("background")
+        assert engine.active_request_id == request_id
+
+    async def test_stop_reaches_a_wake_up_in_progress(self, engine):
+        request_id, _ = await self.pause_mid_wake(engine, [])
+        answer = await engine.interrupt(request_id)
+        assert answer == {"status": "interrupting", "request_id": request_id}
+        assert client_of(engine).interrupt_calls == 1
+
+    async def test_a_wake_up_that_never_stops_still_clears_its_spinner(
+        self, engine, monkeypatch
+    ):
+        """The watchdog takes the drain down with the session, and the drain
+        was the only thing that would have closed it."""
+        monkeypatch.setattr(session_module, "INTERRUPT_DRAIN_TIMEOUT", 0.01)
+        request_id, events = await self.pause_mid_wake(engine, [])
+        client = client_of(engine)
+
+        async def disconnect():
+            # The SDK's own suspends while the CLI process exits, which is
+            # where a cancel pending on the watchdog would land.
+            await asyncio.sleep(0)
+            client.disconnect_calls += 1
+
+        client.disconnect = disconnect
+        await engine.interrupt(request_id)
+        await asyncio.sleep(0.05)
+        assert engine.connected is False
+        # Closing the wake turn must not cut the watchdog short of this.
+        assert client.disconnect_calls == 1
+        footers = [e.payload for e in events if e.name == "streamComplete"]
+        assert len(footers) == 1
+        assert footers[0]["is_error"] is True
+        assert footers[0]["cancelled"] is True
+
+    async def test_a_dialog_raised_mid_wake_belongs_to_it(self, engine):
+        """The CLI can ask before the drain has read the call it asks about."""
+        request_id, _ = await self.pause_mid_wake(engine, [])
+        assert engine.note_permission_prompt("toolu_not_yet_read") == request_id
+
+    async def test_a_prompt_sent_mid_wake_closes_it_and_takes_the_rest(self, engine):
+        """The CLI folds a prompt into the reply main is writing, so the reply's
+        remainder and its one result are the new turn's."""
+        request_id, events = await self.pause_mid_wake(
+            engine,
+            [
+                AssistantMessage(content=[TextBlock(text="rest")], model="m", message_id="msg_r"),
+                result_message(total_cost_usd=0.2),
+            ],
+        )
+        client = client_of(engine)
+        second: list[Event] = []
+
+        async def emit(event):
+            second.append(event)
+
+        # Not re-scripted: the new turn reads on from the cursor, past the
+        # pause, which is where the real stream would be.
+        result = await engine.run_turn(Turn(request_id="1736956800000-ffffff", message="x"), emit)
+        assert client._cursor == len(client.messages)
+        footers = [e.payload for e in events if e.name == "streamComplete"]
+        assert len(footers) == 1
+        assert footers[0]["wake"] is True
+        assert "partial" in footers[0]["response"]
+        assert result.get("continuation") is None
+        assert "rest" in result["response"]
+        assert engine.active_streams() == []
+
+    async def test_a_stream_that_ends_mid_wake_still_clears_its_spinner(self, engine):
+        script = self.armed() + [
+            DEFAULT_MESSAGES[0],
+            AssistantMessage(content=[TextBlock(text="partial")], model="m", message_id="msg_p"),
+        ]
+        await self.run(engine, script)
+        _, events = self.woken()
+        footer = [e.payload for e in events if e.name == "streamComplete"][-1]
+        assert footer["is_error"] is True
+        assert footer["wake"] is True
+
+
+# ---------------------------------------------------------------------------
 # The rate-limit record survives a reload
 # ---------------------------------------------------------------------------
 
@@ -2678,3 +2964,235 @@ class TestCompactionState:
         assert session.compaction_state is not None
         await session.disconnect()
         assert session.compaction_state is None
+
+
+def background_snapshot(*tasks):
+    """The CLI's whole set of running background work, as measured on
+    2026-12-18 (``scripts/probe_background_tasks.py``)."""
+    return SystemMessage(
+        subtype="background_tasks_changed",
+        data={
+            "type": "system",
+            "subtype": "background_tasks_changed",
+            "tasks": [
+                {
+                    "task_id": task_id,
+                    "run_id": f"run-{task_id}",
+                    "task_type": "local_bash",
+                    "description": f"watching {task_id}",
+                }
+                for task_id in tasks
+            ],
+        },
+    )
+
+
+class TestBackgroundTasks:
+    """What is running in the background, held for the browser that asks.
+
+    A ``Monitor`` or a backgrounded command outlives the turn that started it
+    and wakes main when it fires — while nothing on screen said anything was
+    running (``specs5/known-issues.md``). The CLI sends the whole set every
+    time it changes; the session keeps the latest so a browser that reloads
+    while a monitor runs learns of it without waiting for the next change,
+    which may be hours away.
+    """
+
+    def fold(self, engine, tasks):
+        active = SimpleNamespace(
+            translator=SimpleNamespace(session_id="s-1"),
+            request_id="req-1",
+            tasks_in_flight=set(),
+            accrue=lambda result: result,
+            priced=None,
+            note_task_flight=lambda payload: None,
+        )
+        return engine._fold_session_state(
+            active, Event("backgroundTasks", {"tasks": tasks}, turn_scoped=False)
+        )
+
+    @staticmethod
+    def task(task_id="b1", description="probe"):
+        return {
+            "task_id": task_id,
+            "task_type": "local_bash",
+            "description": description,
+            "subagent_type": None,
+        }
+
+    @classmethod
+    def held(cls, task_id="b1", tool_use_id=None):
+        """`task` as the session holds and sends it: with its starting call."""
+        return {**cls.task(task_id), "tool_use_id": tool_use_id}
+
+    def launch(self, engine, task_id="b1", tool_use_id="toolu_b1"):
+        active = SimpleNamespace(
+            translator=SimpleNamespace(session_id="s-1"),
+            request_id="req-1",
+            tasks_in_flight=set(),
+            accrue=lambda result: result,
+            priced=None,
+            note_task_flight=lambda payload: None,
+        )
+        return engine._fold_session_state(
+            active,
+            Event(
+                "backgroundTaskStarted",
+                {"task_id": task_id, "tool_use_id": tool_use_id},
+                turn_scoped=False,
+            ),
+        )
+
+    async def test_an_untouched_session_runs_nothing(self, engine):
+        assert engine.background_tasks == []
+
+    async def test_a_snapshot_is_remembered_and_still_forwarded(self, engine):
+        out = self.fold(engine, [self.task()])
+        assert engine.background_tasks == [self.held()]
+        assert out.name == "backgroundTasks"
+        assert out.turn_scoped is False
+        assert out.payload == {"tasks": [self.held()]}
+
+    async def test_each_snapshot_replaces_the_last(self, engine):
+        """Whole sets, not deltas: no start has to be paired with a stop."""
+        self.fold(engine, [self.task("b1"), self.task("b2")])
+        self.fold(engine, [self.task("b2")])
+        assert [t["task_id"] for t in engine.background_tasks] == ["b2"]
+        self.fold(engine, [])
+        assert engine.background_tasks == []
+
+    async def test_the_set_is_copied_out(self, engine):
+        self.fold(engine, [self.task()])
+        engine.background_tasks[0]["description"] = "edited"
+        engine.background_tasks.clear()
+        assert engine.background_tasks == [self.held()]
+
+    async def test_a_turn_ending_does_not_clear_it(self, engine):
+        """Outliving the turn is what makes it background work."""
+        self.fold(engine, [self.task()])
+        self.fold(engine, [self.task()])
+        active = SimpleNamespace(
+            translator=SimpleNamespace(session_id="s-1"),
+            request_id="req-1",
+            tasks_in_flight=set(),
+            accrue=lambda result: result,
+            priced=None,
+            note_task_flight=lambda payload: None,
+        )
+        engine._fold_session_state(active, Event("streamComplete", {}))
+        assert engine.background_tasks == [self.held()]
+
+    async def test_the_snapshot_that_ends_it_arrives_between_turns(self, engine):
+        """The empty set follows the task's notification, after the turn
+        that started it has settled, so it is the drain that reads it."""
+        client = client_of(engine)
+        client.messages = [
+            DEFAULT_MESSAGES[0],
+            background_snapshot("b1"),
+            DEFAULT_MESSAGES[1],
+            result_message(),
+            background_snapshot(),
+        ]
+        events, _ = await collect(engine)
+        assert engine._drain is not None
+        await engine._drain
+        sets = [e.payload["tasks"] for e in events if e.name == "backgroundTasks"]
+        assert [[t["task_id"] for t in s] for s in sets] == [["b1"], []]
+        assert engine.background_tasks == []
+
+    async def test_a_lost_engine_runs_nothing(self, engine):
+        """Its background commands went with it. The live side needs no event
+        of its own: the `engineHealth` that reports the loss says it."""
+        self.fold(engine, [self.task()])
+        client_of(engine).messages = [_raise(ConnectionResetError("broken pipe"))]
+        await collect(engine)
+        assert engine.connected is False
+        assert engine.background_tasks == []
+
+    async def test_disconnect_clears_it(self, tmp_path):
+        session = EngineSession(
+            tmp_path, EngineConfig(), clock=lambda: "2026-12-18T00:00:00Z"
+        )
+        await session.connect()
+        self.fold(session, [self.task()])
+        await session.disconnect()
+        assert session.background_tasks == []
+
+    async def test_a_new_process_starts_with_nothing_running(self, engine):
+        """Nothing a previous process started can still be running — the
+        rule `connect` already applies to the turns it forgets."""
+        self.fold(engine, [self.task()])
+        engine._forget_turns()
+        assert engine.background_tasks == []
+
+    # -- Which call started each task -------------------------------------
+
+    async def test_a_start_after_the_set_sends_it_again_with_its_call(self, engine):
+        """The measured order: the set lists the task first, and only the
+        `task_started` behind it says which card the command is written on."""
+        first = self.fold(engine, [self.task()])
+        assert first.payload == {"tasks": [self.held()]}
+        again = self.launch(engine, "b1", "toolu_b1")
+        assert again.name == "backgroundTasks"
+        assert again.turn_scoped is False
+        assert again.payload == {"tasks": [self.held("b1", "toolu_b1")]}
+        assert engine.background_tasks == [self.held("b1", "toolu_b1")]
+
+    async def test_a_start_before_the_set_is_kept_for_it(self, engine):
+        """The other order is not measured, and costs nothing to allow."""
+        assert self.launch(engine, "b1", "toolu_b1") is None
+        out = self.fold(engine, [self.task()])
+        assert out.payload == {"tasks": [self.held("b1", "toolu_b1")]}
+
+    async def test_a_start_is_never_forwarded_as_itself(self, engine):
+        """The browser knows the set and nothing else."""
+        self.fold(engine, [self.task("b2")])
+        assert self.launch(engine, "b1", "toolu_b1") is None
+
+    async def test_a_later_set_keeps_the_calls_it_already_has(self, engine):
+        self.fold(engine, [self.task("b1")])
+        self.launch(engine, "b1", "toolu_b1")
+        out = self.fold(engine, [self.task("b1"), self.task("b2")])
+        assert out.payload["tasks"] == [
+            self.held("b1", "toolu_b1"),
+            self.held("b2", None),
+        ]
+
+    async def test_a_finished_task_forgets_its_call(self, engine):
+        """Pruned only once it has left the set, so the map stays as small as
+        what is running."""
+        self.fold(engine, [self.task("b1")])
+        self.launch(engine, "b1", "toolu_b1")
+        self.fold(engine, [])
+        assert engine._background_launches == {}
+
+    async def test_a_new_process_forgets_the_calls_too(self, engine):
+        self.fold(engine, [self.task()])
+        self.launch(engine, "b1", "toolu_b1")
+        engine._forget_turns()
+        assert engine._background_launches == {}
+
+    async def test_a_backgrounded_command_reaches_the_browser_with_its_call(
+        self, engine
+    ):
+        """End to end through the translator, in the order the CLI sends:
+        the set, then the start. Two sets reach the browser, the second
+        naming the call, and nothing else about the shell does."""
+        client = client_of(engine)
+        client.messages = [
+            DEFAULT_MESSAGES[0],
+            background_snapshot("b9jwi8ri1"),
+            task_started("b9jwi8ri1", task_type="local_bash", agent_id=""),
+            DEFAULT_MESSAGES[1],
+            result_message(),
+        ]
+        events, _ = await collect(engine)
+        sets = [e.payload["tasks"] for e in events if e.name == "backgroundTasks"]
+        assert [[t["tool_use_id"] for t in s] for s in sets] == [
+            [None],
+            ["toolu_b9jwi8ri1"],
+        ]
+        assert not [
+            e for e in events if e.name in ("backgroundTaskStarted", "subagentEvent")
+        ]
+        assert engine.background_tasks[0]["tool_use_id"] == "toolu_b9jwi8ri1"

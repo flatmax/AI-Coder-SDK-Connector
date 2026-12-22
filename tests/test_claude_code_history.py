@@ -278,6 +278,154 @@ class TestImagesArePointedAtNotInlined:
         assert "image_refs" not in rendered[0]
 
 
+def png(data: str = "cGl4") -> dict[str, Any]:
+    return {
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": data},
+    }
+
+
+def read_call(tool_use_id: str = "t1", path: str = "/tmp/silk/top.png") -> tuple:
+    return assistant(
+        "a1",
+        {
+            "type": "tool_use",
+            "id": tool_use_id,
+            "name": "Read",
+            "input": {"file_path": path},
+        },
+    )
+
+
+def tool_card(rendered: list[dict[str, Any]], tool_use_id: str = "t1") -> dict:
+    return next(
+        block
+        for message in rendered
+        for block in message.get("blocks") or []
+        if block.get("block_id") == tool_use_id
+    )
+
+
+class TestToolResultImagesArePointedAt:
+    """A tool that answered with a picture — a ``Read`` of one, a screenshot."""
+
+    def test_a_read_of_a_picture_carries_a_pointer(self):
+        rendered = render(
+            human("u1", "look"), read_call(), tool_reply("u2", "t1", [png("A" * 10_000)])
+        )
+        result = tool_card(rendered)["result"]
+        assert result["image_refs"] == [
+            {
+                "session_id": SESSION,
+                "entry_uuid": "u2",
+                "block": 0,
+                "item": 0,
+                "media_type": "image/png",
+                "tool_use_id": "t1",
+            }
+        ]
+        # The copy the card's replay reads carries it too.
+        assert tool_card(rendered)["tool"]["result"]["image_refs"] == result["image_refs"]
+        assert result["preview"] == "[image]"
+        assert "A" * 100 not in repr(rendered)
+
+    def test_the_item_counts_text_parts_too(self):
+        """A browser screenshot answers text, image, text. `load_image` seeks
+        by position in the stored list, so the image is item 1."""
+        reply = [{"type": "text", "text": "Took a screenshot"}, png(), {"type": "text", "text": "ok"}]
+        rendered = render(human("u1", "shoot"), read_call(), tool_reply("u2", "t1", reply))
+        assert [r["item"] for r in tool_card(rendered)["result"]["image_refs"]] == [1]
+
+    def test_each_card_gets_only_its_own_pictures(self):
+        """Parallel calls answer in one entry, a result block each."""
+        first = assistant(
+            "a1",
+            {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "/a.png"}},
+        )
+        second = assistant(
+            "a2",
+            {"type": "tool_use", "id": "t2", "name": "Read", "input": {"file_path": "/b.png"}},
+        )
+        body = {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": [png()]},
+                {"type": "tool_result", "tool_use_id": "t2", "content": [png(), png()]},
+            ],
+        }
+        reply = (
+            FakeSessionMessage("user", "u2", body),
+            {"uuid": "u2", "type": "user", "timestamp": "2026-08-16T12:00:02.000Z"},
+        )
+        rendered = render(human("u1", "both"), first, second, reply)
+        one = tool_card(rendered, "t1")["result"]["image_refs"]
+        two = tool_card(rendered, "t2")["result"]["image_refs"]
+        assert [(r["block"], r["item"]) for r in one] == [(0, 0)]
+        assert [(r["block"], r["item"]) for r in two] == [(1, 0), (1, 1)]
+
+    def test_a_text_result_has_no_image_key(self):
+        """The live payload has none, and the two differ only where the
+        transcript knows more."""
+        rendered = render(human("u1", "read"), read_call(), tool_reply("u2", "t1", "contents"))
+        assert "image_refs" not in tool_card(rendered)["result"]
+
+    def test_a_reply_with_no_uuid_is_not_pointed_at(self):
+        """A pointer that cannot resolve is worse than a missing picture."""
+        message, entry = tool_reply("u2", "t1", [png()])
+        del entry["uuid"]
+        rendered = render(human("u1", "look"), read_call(), (message, entry))
+        assert "image_refs" not in tool_card(rendered)["result"]
+
+
+class TestLoadImageInsideAToolResult:
+    """`load_image`'s `item`: one index more, for the result's own list."""
+
+    @pytest.fixture
+    def store(self):
+        class Store:
+            def __init__(self) -> None:
+                self.entries = [
+                    {
+                        "uuid": "u2",
+                        "type": "user",
+                        "message": {
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "tool_result",
+                                    "tool_use_id": "t1",
+                                    "content": [{"type": "text", "text": "x"}, png("Ymlu")],
+                                }
+                            ],
+                        },
+                    }
+                ]
+
+            async def load(self, key):
+                return self.entries if key.get("subpath") is None else []
+
+            async def list_subkeys(self, key):
+                return []
+
+        return Store()
+
+    async def test_the_item_reaches_the_picture(self, store):
+        uri = await history.load_image(store, SESSION, "/repo", entry_uuid="u2", block=0, item=1)
+        assert uri == "data:image/png;base64,Ymlu"
+
+    async def test_an_item_that_is_text_is_not_an_image(self, store):
+        with pytest.raises(history.ImageUnavailable, match="not an image"):
+            await history.load_image(store, SESSION, "/repo", entry_uuid="u2", block=0, item=0)
+
+    async def test_without_an_item_the_result_block_is_not_an_image(self, store):
+        with pytest.raises(history.ImageUnavailable, match="not an image"):
+            await history.load_image(store, SESSION, "/repo", entry_uuid="u2", block=0)
+
+    async def test_an_item_past_the_end_is_unavailable(self, store):
+        with pytest.raises(history.ImageUnavailable, match="no longer has that image"):
+            await history.load_image(store, SESSION, "/repo", entry_uuid="u2", block=0, item=5)
+
+
 # ---------------------------------------------------------------------------
 # Tool blocks
 # ---------------------------------------------------------------------------

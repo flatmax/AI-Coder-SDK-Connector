@@ -136,6 +136,7 @@ import {
   onNewSession,
   onOpenHistory,
   onRecognitionError,
+  onDictationNotice,
   onTranscript,
   send,
 } from './input.js';
@@ -272,6 +273,8 @@ export class ChatPanel extends RpcMixin(LitElement) {
     this._sessionTitleEditing = false;
     this._sessionTitlePending = false;
     this._engineHealth = null;
+    this._backgroundTasks = [];
+    this._backgroundTasksOpen = false;
     // The peer conversation record (CC-23), or null — see peer-conversation.js.
     this._peer = null;
     this._healthDismissed = null;
@@ -327,6 +330,7 @@ export class ChatPanel extends RpcMixin(LitElement) {
     bindEventHandlers(this);
     this._onTranscript = (e) => onTranscript(this, e);
     this._onRecognitionError = (e) => onRecognitionError(this, e);
+    this._onDictationNotice = (e) => onDictationNotice(this, e);
     this._onHistoryClose = () => { this._historyOpen = false; };
     this._onHistorySessionLoaded = () => {
       this._historyOpen = false;
