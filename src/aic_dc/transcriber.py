@@ -4,7 +4,8 @@
 the user's audio to the browser vendor's cloud (Microsoft's for Edge,
 Google's for Chrome). This service keeps it on the machine running AIC-DC:
 the browser records each utterance and sends it here as 16 kHz mono PCM, and
-faster-whisper turns it into text.
+Whisper turns it into text: faster-whisper, or whisper.cpp where that reaches a
+GPU faster-whisper cannot (:mod:`aic_dc.whisper_worker` chooses).
 
 Optional dependency
 ===================
@@ -41,6 +42,17 @@ once, and :meth:`Transcriber.transcribe` waits for the load only up to
 :data:`_LOAD_WAIT_S`; past that it answers ``{"loading": True}`` and the
 browser asks again with the same audio. An utterance spoken while the model
 downloads is late, not lost.
+
+What the browser is told while it loads
+=======================================
+A first load is a minute or more of nothing happening, so while one runs
+:meth:`Transcriber.is_available` says what it is doing: ``phase`` is
+``starting`` (the worker is coming up and checking the model cache),
+``downloading`` (with ``downloaded`` and ``download_total``, in bytes) or
+``loading`` (the files are on disk and the model is going into memory), and
+``elapsed`` is the seconds since the load began. The worker reports the
+phases (:mod:`aic_dc.whisper_worker`); the browser asks once a second while a
+load runs (``webapp/src/speech-engine.js``).
 
 Collaborators
 =============
@@ -158,6 +170,10 @@ class _Worker:
         self._pending: dict[int, asyncio.Future] = {}
         self._ids = itertools.count(1)
         self._stderr_tail: deque[str] = deque(maxlen=20)
+        #: The worker's latest ``progress`` event, without ``event``.
+        self.progress: dict[str, Any] = {"phase": "starting"}
+        #: What the model runs on, once loaded: "cpu (faster-whisper)".
+        self.running_on: str | None = None
 
     @property
     def alive(self) -> bool:
@@ -227,11 +243,14 @@ class _Worker:
                     continue
                 event = msg.get("event")
                 if event == "ready":
+                    self.running_on = msg.get("running_on")
                     if self._ready and not self._ready.done():
                         self._ready.set_result(msg)
                 elif event == "error":
                     if self._ready and not self._ready.done():
                         self._ready.set_exception(WorkerError(msg.get("error") or "load failed"))
+                elif event == "progress":
+                    self.progress = {k: v for k, v in msg.items() if k != "event"}
                 else:
                     future = self._pending.get(msg.get("id"))
                     if future is not None and not future.done():
@@ -274,6 +293,7 @@ class Transcriber:
         self._worker: Any = None
         self._load_task: asyncio.Task | None = None
         self._load_error: str | None = None
+        self._load_started: float | None = None
         self._loaded_at: float | None = None
         self._collab: Any = None
 
@@ -309,7 +329,10 @@ class Transcriber:
     def is_available(self) -> dict[str, Any]:
         """Whether Whisper can run here, and the state of its model.
 
-        Cheap: a module lookup and some attribute reads. Never loads.
+        Cheap: a module lookup and some attribute reads. Never loads. While a
+        load runs it also carries ``phase``, ``elapsed`` and, while the model
+        downloads, ``downloaded`` and ``download_total`` (see the module
+        docstring). Once loaded, ``running_on`` names the hardware and engine.
         """
         available = self._available()
         loading = self._load_task is not None and not self._load_task.done()
@@ -326,6 +349,10 @@ class Transcriber:
             )
         elif self._load_error:
             out["error"] = self._load_error
+        if loading:
+            out.update(self._load_progress())
+        elif out["loaded"] and getattr(self._worker, "running_on", None):
+            out["running_on"] = self._worker.running_on
         return out
 
     async def prepare(self) -> dict[str, Any]:
@@ -372,6 +399,10 @@ class Transcriber:
             logger.warning("Whisper transcription failed: %s", exc)
             return {"error": f"transcription failed: {exc}"}
         reply.pop("id", None)
+        if reply.pop("no_speech", False):
+            # Said out loud, so a dictation that goes missing can be traced.
+            logger.info("Whisper: no speech heard in a %.1f s clip; nothing typed",
+                        len(audio_b64) * 3 / 4 / (SAMPLE_RATE * 2))
         if "error" not in reply:
             reply.setdefault("seconds", round(time.monotonic() - started, 3))
         return reply
@@ -386,7 +417,10 @@ class Transcriber:
         if self._load_task is None or self._load_task.done():
             if self._worker is not None:
                 self._worker.kill()
+                # Until _load replaces it, so its progress is not reported.
+                self._worker = None
             self._load_error = None
+            self._load_started = time.monotonic()
             self._load_task = asyncio.ensure_future(self._load())
             # prepare() starts the load and does not await it; retrieving
             # the exception here keeps a failed load from being logged
@@ -395,6 +429,18 @@ class Transcriber:
                 lambda t: t.cancelled() or t.exception()
             )
         return self._load_task
+
+    def _load_progress(self) -> dict[str, Any]:
+        """The running load's ``phase`` and ``elapsed``, plus bytes if any."""
+        progress = getattr(self._worker, "progress", None) or {}
+        phase = progress.get("phase") or "starting"
+        out: dict[str, Any] = {"phase": phase}
+        if phase == "downloading":
+            out["downloaded"] = int(progress.get("done") or 0)
+            out["download_total"] = int(progress.get("total") or 0)
+        if self._load_started is not None:
+            out["elapsed"] = round(time.monotonic() - self._load_started, 1)
+        return out
 
     async def _wait_for_model(self) -> bool:
         task = self._ensure_loading()
@@ -424,8 +470,9 @@ class Transcriber:
                            settings["model"], self._load_error)
             worker.kill()
             raise
-        logger.info("Whisper (%s) ready in %.1fs",
-                    settings["model"], time.monotonic() - started)
+        logger.info("Whisper (%s) ready in %.1fs on %s",
+                    settings["model"], time.monotonic() - started,
+                    getattr(worker, "running_on", None) or "an unnamed device")
 
 
 # ---------------------------------------------------------------------------
@@ -485,16 +532,19 @@ def run_transcription(
             # Each utterance stands alone; carrying text across them is how
             # Whisper ends up repeating a phrase forever.
             condition_on_previous_text=False,
-            # Trims silence the browser's detector left at either end, and
-            # drops an utterance that was only noise — which is where
-            # Whisper otherwise hallucinates "Thank you."
+            # Drops an utterance that was only noise — which is where Whisper
+            # otherwise hallucinates "Thank you." faster-whisper also trims
+            # the silence the browser's detector left; whisper.cpp does not.
             vad_filter=True,
         )
         text = "".join(segment.text for segment in segments).strip()
     except Exception as exc:  # noqa: BLE001 - reported, not raised
         return {"error": f"transcription failed: {exc}"}
-    return {
+    reply = {
         "text": text,
         "language": getattr(info, "language", None),
         "seconds": round(time.monotonic() - started, 3),
     }
+    if getattr(info, "no_speech", False):
+        reply["no_speech"] = True
+    return reply

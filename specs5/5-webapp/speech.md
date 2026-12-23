@@ -44,7 +44,8 @@ accurate of the two on technical vocabulary.
 ## Whisper
 
 **Built 2026-12-22.** `webapp/src/whisper-recognition.js` in the browser; `src/aic_dc/transcriber.py`
-(the `Transcriber` RPC service) and `src/aic_dc/whisper_worker.py` on the host.
+(the `Transcriber` RPC service), `src/aic_dc/whisper_worker.py` and `src/aic_dc/whisper_cpp.py` on the
+host.
 
 ### In the browser
 
@@ -73,8 +74,9 @@ accurate of the two on technical vocabulary.
   (`deliversAfterStop`) and the sentence just finished still lands
 - **Standby releases the microphone** — the browser's recording indicator goes out — and sends the
   utterance in progress. Resuming reopens it
-- **A model still loading** answers `loading`; the page says so once in a toast and asks again every
-  1.5 s with the same audio, for up to 15 minutes. What is said during a first download is late, not lost
+- **A model still loading** answers `loading`, and the page asks again every 1.5 s with the same audio,
+  for up to 15 minutes. What is said during a first download is late, not lost. The load itself is shown
+  on the 🎤 button (§ Model load progress)
 
 ### On the host
 
@@ -97,7 +99,8 @@ accurate of the two on technical vocabulary.
   `transcribe` call waits up to 45 s for a loading model and then answers `{loading: true}`; one
   transcription over 60 s presumes the worker wedged, kills it, and reports an error
 - **Each utterance stands alone** (`condition_on_previous_text=False`, which is what stops Whisper
-  repeating a phrase forever) and is VAD-trimmed (`vad_filter=True`, which drops noise-only clips)
+  repeating a phrase forever), and a clip that is only noise is dropped (`vad_filter=True`).
+  faster-whisper's filter also trims silence; whisper.cpp's does not (§ Which engine runs it)
 - **Utterances over 60 s are refused**, checked on the encoded length before anything is decoded
 - **Not localhost-gated.** Transcribing changes nothing in the repo, and a participant's dictation costs
   the host no more than their chat messages do
@@ -107,6 +110,87 @@ accurate of the two on technical vocabulary.
   `whisper_model` (`large-v3-turbo`), `whisper_device` (`auto`), `whisper_compute_type` (`int8`),
   `whisper_cpu_threads` (`0` = half the CPUs), `whisper_beam_size` (`5`). Read when the worker starts, so
   a change needs a restart of AIC⚡DC
+
+### Which engine runs it
+
+**Built 2026-12-24.** faster-whisper's PyPI wheel uses NVIDIA GPUs and no others, so an AMD or Intel GPU
+sat idle while eight CPU threads worked. With `whisper_device: auto` the worker takes the first of these
+that is there, before downloading anything, because the two engines take different model files:
+
+1. **faster-whisper on CUDA**, when CTranslate2 counts an NVIDIA GPU. That machine also needs cuBLAS 12 and
+   cuDNN 9
+2. **whisper.cpp on Vulkan**, when `whisper-server` is on `PATH` and lists a GPU. Linux only. On Ubuntu
+   26.04: `apt install whisper.cpp libggml0-backend-vulkan`
+3. **faster-whisper on the CPU**, also when whisper.cpp does not publish the model (the `distil-*` ones) or
+   will not start
+
+`cpu`, `cuda` and `vulkan` ask for one of them by name; `vulkan` is an error, not a fallback, when it
+cannot be had. `whisper_compute_type` is faster-whisper's only. The log line at the end of a load, and
+`is_available`'s `running_on`, say what was chosen.
+
+Measured 2026-12-24, Ryzen AI 7 350 with a Radeon 860M, `large-v3-turbo`, beam 5, model loaded:
+
+| Engine | 11 s clip | 3.5 s clip | CPU time, 11 s clip |
+|---|---|---|---|
+| faster-whisper, CPU int8, 8 threads | 4.5 s | 4.3 s | 33 s |
+| whisper.cpp 1.8.3, Vulkan | 1.5 s | 1.3 s | 0.6 s |
+
+Same text from both. A q8_0 model was no faster. Not naming a language costs another second.
+
+- **`whisper-server`, not Python bindings**, whose published wheels have no Vulkan. It listens on loopback,
+  on a free port, under a random path, so a web page cannot reach its `/load`
+- **It cannot outlive the worker.** The worker is killed outright at shutdown, so the kernel is asked to
+  kill the server with it (`PR_SET_PDEATHSIG`, the reason for Linux only). A server that dies by itself is
+  restarted once by the next clip
+- **The noise filter is a gate, never an edit.** Without one, whisper.cpp typed "so", "..." and "you" for 4 s
+  of brown noise, pink noise and silence. So Silero (already inside faster-whisper) is asked one question,
+  whether the clip holds any speech, and the clip is then sent whole or not at all: no word start clipped,
+  no pause cut
+- **The gate leans towards letting sound through**: threshold 0.2, not the usual 0.5. On 57 pieces of speech
+  0.3–0.8 s long, 0.5 rejected 12–26% of the clean ones and up to half of the quiet, noisy ones; 0.2 rejected
+  2–5% and at most 11%. Of 200 noises, 0.2 let through 8, all white noise. A dropped clip is logged, so a
+  dictation that goes missing can be traced to it
+
+**Not tried:** an NVIDIA or Intel GPU on either path.
+
+### Model load progress
+
+**Built 2026-12-22.** A first load downloads ~1.6 GB and then loads it. The only sign of either was a
+toast that cleared after 3 s, and the user waited about a minute and a half without knowing why (that
+day, `model.bin` took ~90 s to arrive).
+
+- **The worker downloads, then loads**, as separate steps. It fetches the model through faster-whisper's
+  own `download_model` (same repository, files and cache) and hands `WhisperModel` the directory, so each
+  half of the wait has a name. It sends `{"event": "progress", "phase": "downloading", "done", "total"}` in
+  bytes, at most twice a second, then `{"event": "progress", "phase": "loading"}`
+- **The bytes come from huggingface_hub's progress bars.** The worker swaps faster-whisper's
+  `disabled_tqdm` global for a tqdm subclass that reports instead of drawing. The hub (1.x, with hf_xet)
+  keeps two byte bars:
+  - bytes written to disk, which move only as each file finishes but carry the exact total;
+  - bytes off the network, which move steadily.
+
+  The count is the larger of the two, measured against the disk total, and both bars are read live. While
+  the count equals the total nothing is sent. That happens at the start, before the large file has added
+  its size, and at the end, when `loading` follows. A faster-whisper or hub that does not work this way
+  downloads as before, without the bytes
+- **`is_available` carries the phase** while a load runs: `phase` (`starting` | `downloading` |
+  `loading`) and `elapsed` seconds, plus `downloaded` and `download_total` while downloading
+- **The page follows it once a second, for the whole page** (`speech-engine.js`,
+  `WHISPER_LOAD_CHANGED`), until the host stops saying `loading`. It starts from:
+  - the first `loading` answer, to `prepare` or `transcribe`;
+  - the status check on connect, when a load is already running (the page was reloaded mid-download, or
+    another browser started the load)
+- **The 🎤 button shows it** whenever Whisper is the engine in use, with dictation on or off:
+  - a label beside the mic: the percentage while downloading, otherwise `starting…` or `loading…`;
+  - a thin blue bar along the bottom of the button, sized to the download, or sliding while the size is
+    unknown;
+  - the same in words in the tooltip and accessible name ("Downloading the Whisper model
+    (large-v3-turbo), first use only: 640 MB of 1.6 GB (40%).").
+- **Toasts are for a download only, and only for someone dictating.** One appears when the download
+  starts, pointing at the button, and "Whisper is ready." appears when the load finishes. A model already
+  on disk loads in seconds, so the label is enough
+- **A load that fails while dictating stops dictation** and reports the host's reason ("Whisper could not
+  start: …"). Before, the button kept listening and the error appeared only after the next sentence
 
 ### What it does not do
 
@@ -157,6 +241,8 @@ A small indicator on the toggle button reflects recognition state:
 | Transcribing | Transcribing | Fast blue pulse — Whisper only: an utterance is with the host and its text has not come back. Shown over listening and inactive, not over speaking or standby |
 
 The listening and speaking transitions are driven by the recognition API's audio-start, speech-start, and speech-end events; standby is § Focus.
+
+While Whisper's model loads, the button also shows a progress label and bar beside the LED (§ Model load progress).
 
 ## Focus
 

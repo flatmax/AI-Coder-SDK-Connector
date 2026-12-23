@@ -20,9 +20,18 @@ import sys
 from pathlib import Path
 
 from aic_dc import __version__
+from aic_dc.allowlist import parse_host
 from aic_dc.logging_setup import configure as configure_logging
 
 logger = logging.getLogger(__name__)
+
+
+def _allowed_host(text: str) -> str:
+    """argparse type for ``--allow``, keeping the parser's own message."""
+    try:
+        return parse_host(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -81,6 +90,19 @@ def _build_parser() -> argparse.ArgumentParser:
         "--collab",
         action="store_true",
         help="Enable collaboration mode (bind all interfaces, admission-gated)",
+    )
+    parser.add_argument(
+        "--allow",
+        metavar="HOST",
+        action="append",
+        type=_allowed_host,
+        default=[],
+        help=(
+            "Let another machine open the webapp and operate this session, "
+            "with the same control as a browser on this one. An IPv4 address "
+            "or a hostname, such as 192.168.1.20 or tablet.local. Repeat for "
+            "more. Every other machine is refused"
+        ),
     )
     parser.add_argument(
         "--check-engine",
@@ -251,6 +273,16 @@ def main(argv: list[str] | None = None) -> int:
     # Parse (and validate) arguments — argparse will exit on --help/--version
     # or on parse errors.
     args = parser.parse_args(argv)
+    if args.allow:
+        if args.collab:
+            parser.error("--allow and --collab cannot be used together")
+        if args.dev or args.preview:
+            # Vite would serve every machine on the network.
+            parser.error(
+                "--allow works with the built webapp only, because the Vite "
+                "server cannot refuse other machines. Run `npm run build` in "
+                "webapp/ and drop --dev or --preview"
+            )
 
     # The permission gate, before logging is configured and before the
     # banner. This process is `agy` asking whether one tool call may run:
@@ -300,6 +332,7 @@ def main(argv: list[str] | None = None) -> int:
         preview=args.preview,
         verbose=args.verbose,
         collab=args.collab,
+        allow=args.allow,
     ))
     return 0
 

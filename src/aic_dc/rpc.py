@@ -17,6 +17,7 @@ Governing specs: ``specs4/1-foundation/rpc-transport.md`` and
 from __future__ import annotations
 
 import asyncio
+import http
 import logging
 import re
 import socket
@@ -29,6 +30,8 @@ from aic_dc.broadcast import Broadcaster
 
 if TYPE_CHECKING:
     import concurrent.futures
+
+    from aic_dc.allowlist import AllowList
 
 logger = logging.getLogger(__name__)
 
@@ -318,7 +321,8 @@ class RpcServer:
     ``start`` hardcodes ``"0.0.0.0"``, so :class:`MaxSizeJRPCServer`
     replaces it rather than relying on it. Solo mode has no admission
     flow: this bind is the only thing keeping the LAN off the RPC
-    surface.
+    surface, unless ``allowlist`` is given, which then does it per
+    connection.
     """
 
     def __init__(
@@ -328,9 +332,11 @@ class RpcServer:
         host: str = "127.0.0.1",
         remote_timeout: float = DEFAULT_REMOTE_TIMEOUT,
         max_message_size: int = DEFAULT_MAX_MESSAGE_SIZE,
+        allowlist: AllowList | None = None,
     ) -> None:
         self._port = port
         self._host = host
+        self._allowlist = allowlist
         self._remote_timeout = remote_timeout
         self._max_message_size = max_message_size
         self._inner: JRPCServer | None = None
@@ -381,6 +387,7 @@ class RpcServer:
             remote_timeout=self._remote_timeout,
             max_size=self._max_message_size,
             broadcaster=self._broadcaster,
+            allowlist=self._allowlist,
         )
 
     async def start(self) -> None:
@@ -526,6 +533,7 @@ class MaxSizeJRPCServer(JRPCServer):
         max_size: int = DEFAULT_MAX_MESSAGE_SIZE,
         broadcaster: Broadcaster | None = None,
         host: str = "127.0.0.1",
+        allowlist: AllowList | None = None,
     ) -> None:
         super().__init__(
             port=port,
@@ -534,6 +542,7 @@ class MaxSizeJRPCServer(JRPCServer):
         )
         self._max_size = max_size
         self.host = host
+        self.allowlist = allowlist
         self.broadcaster = (
             broadcaster if broadcaster is not None else Broadcaster()
         )
@@ -572,14 +581,47 @@ class MaxSizeJRPCServer(JRPCServer):
             logger.exception("Could not detach the sender for %s", uuid)
         super().rm_remote(event, uuid)
 
+    async def _screen(self, connection: Any, request: Any) -> Any:
+        """Refuse a handshake ``--allow`` does not cover, with a 403.
+
+        In the handshake rather than in ``handle_connection``, so a refused
+        client never has a remote created for it.
+        """
+        assert self.allowlist is not None
+        peer_ip = connection.remote_address[0]
+        local_ip = connection.local_address[0]
+        # In a thread: a name may have to be looked up.
+        if not await asyncio.to_thread(
+            self.allowlist.permits, peer_ip, local_ip
+        ):
+            logger.warning("Refused %s: not on the --allow list", peer_ip)
+            return connection.respond(
+                http.HTTPStatus.FORBIDDEN, "This machine is not allowed.\n"
+            )
+        origin = request.headers.get("Origin")
+        if not self.allowlist.permits_origin(origin, peer_ip, local_ip):
+            logger.warning(
+                "Refused a page at %s, open on %s: that is not an address "
+                "of this machine. If it is, open the page by IP address or "
+                "as <hostname>.local instead", origin, peer_ip,
+            )
+            return connection.respond(
+                http.HTTPStatus.FORBIDDEN, "This page is not allowed.\n"
+            )
+        return None
+
     async def start(self) -> None:
+        # The allowlist has an origin rule of its own: a listed machine's
+        # page comes from this machine's LAN address, not from loopback.
+        screened = self.allowlist is not None
         self.ws_server = await websockets.serve(
             self.handle_connection,
             self.host,
             self.port,
             ssl=self.ssl_context,
             max_size=self._max_size,
-            origins=self.allowed_origins,
+            origins=None if screened else self.allowed_origins,
+            process_request=self._screen if screened else None,
         )
         protocol = "WSS" if self.ssl_context else "WS"
         logger.info(

@@ -218,6 +218,10 @@ When collaboration is enabled, the WebSocket server and webapp server bind to al
 
 Remote collaborators open the share link (which uses the host's LAN IP) to load the webapp and connect back to the host's WebSocket port over the LAN.
 
+`--allow HOST` also binds all interfaces, but it is not collaboration: it gives the named machines full
+control and has no admission flow or participants. The two flags cannot be combined. See
+[CC-24](../plan/decisions.md#cc-24).
+
 ### Origin Check
 
 **Specified, not built.** Decided 2026-11-06. `CollabServer.allowed_origins` is `None`, so with the flag on

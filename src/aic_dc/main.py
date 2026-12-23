@@ -71,10 +71,12 @@ import sys
 import time
 import traceback
 import webbrowser
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
+
+from aic_dc.allowlist import AllowList, urls_for_others
 
 logger = logging.getLogger(__name__)
 
@@ -754,10 +756,12 @@ def _start_static_server(
     webapp_dir: Path,
     port: int,
     host: str = "127.0.0.1",
+    allowlist: AllowList | None = None,
 ) -> None:
     """Start a threaded HTTP server for the bundled webapp.
 
-    Runs in a daemon thread so it doesn't block shutdown.
+    Runs in a daemon thread so it doesn't block shutdown. With an
+    ``allowlist``, a machine it does not cover gets a 403 for every path.
     """
     import http.server
     import threading
@@ -768,6 +772,27 @@ def _start_static_server(
 
         def log_message(self, format: str, *args: Any) -> None:
             pass  # Silent
+
+        def parse_request(self) -> bool:
+            # Here rather than in ``do_GET`` so no method can be missed.
+            # Returning False means "already answered".
+            if not super().parse_request():
+                return False
+            peer_ip = self.client_address[0]
+            if allowlist is None or allowlist.permits(
+                peer_ip, self.connection.getsockname()[0]
+            ):
+                return True
+            logger.warning("Refused %s: not on the --allow list", peer_ip)
+            # ``end_headers`` picks the cache policy by path, and a refusal
+            # must not be kept for a year because an asset was asked for.
+            self.path = "/"
+            self.send_error(
+                403,
+                "This machine is not allowed",
+                f"To let it in, start aic-dc with --allow {peer_ip}",
+            )
+            return False
 
         def end_headers(self) -> None:
             # Cache policy, and it is not cosmetic. Field incident:
@@ -834,10 +859,13 @@ async def run(
     preview: bool = False,
     verbose: bool = False,
     collab: bool = False,
+    allow: Sequence[str] = (),
 ) -> None:
     """Main entry point — runs the two-phase startup.
 
-    Called from cli.py or directly for programmatic use.
+    Called from cli.py or directly for programmatic use. ``allow`` names the
+    other machines that may operate this one (:mod:`aic_dc.allowlist`); the
+    CLI refuses to combine it with ``collab``, ``dev`` or ``preview``.
     """
     from aic_dc.config import ConfigManager
     from aic_dc.doc_convert import DocConvert
@@ -927,7 +955,8 @@ async def run(
     # defined) so progress events can flow to the browser.
 
     # Step 4: Start webapp server (bundled or dev)
-    bind_host = "0.0.0.0" if collab else "127.0.0.1"
+    allowlist = AllowList(allow) if allow else None
+    bind_host = "0.0.0.0" if collab or allowlist else "127.0.0.1"
     vite_process = None
 
     if dev or preview:
@@ -1051,7 +1080,9 @@ async def run(
             )
             return
         _warn_if_dist_is_stale(webapp_dist)
-        _start_static_server(webapp_dist, webapp_port, bind_host)
+        _start_static_server(
+            webapp_dist, webapp_port, bind_host, allowlist
+        )
 
     # Step 5: Create the engine adapter.
     #
@@ -1271,6 +1302,7 @@ async def run(
             port=server_port,
             host=bind_host,
             remote_timeout=120,
+            allowlist=allowlist,
         )
 
     # The engine router (AG-3). Both engines mount under one RPC
@@ -1399,6 +1431,17 @@ async def run(
         logger.info("Browser opened: %s", url)
     else:
         logger.info("Webapp URL: %s", url)
+    if allowlist is not None:
+        logger.info(
+            "%s may also operate this session, at %s",
+            ", ".join(allowlist.hosts),
+            " or ".join(urls_for_others(webapp_port, server_port)),
+        )
+        # In a thread, and not waited for: a name that is offline takes
+        # seconds to fail.
+        asyncio.get_running_loop().run_in_executor(
+            None, allowlist.look_up_names
+        )
 
     # Launch Phase 2 as a background task
     asyncio.ensure_future(

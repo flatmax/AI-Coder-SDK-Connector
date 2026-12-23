@@ -31,6 +31,7 @@
 // call. Resampling happens once per utterance, not per frame.
 
 import { SharedRpc, rpcExtract } from './rpc.js';
+import { watchWhisperLoad } from './speech-engine.js';
 import { speechLanguage } from './speech-language.js';
 
 /** What the host takes. */
@@ -287,8 +288,6 @@ export class WhisperRecognition {
     this.onend = null;
     /** Called with +1 when an utterance is sent, -1 when it is answered. */
     this.ontranscribing = null;
-    /** Called with {model} while the host's model is loading. */
-    this.onloading = null;
 
     this._capturing = false;
     this._stopped = false;
@@ -311,9 +310,10 @@ export class WhisperRecognition {
       throw new Error('WhisperRecognition already started');
     }
     this._capturing = true;
-    // Overlaps the model load with the user starting to speak.
+    // Overlaps the model load with the user starting to speak. Its
+    // progress is page-wide (speech-engine.js), not this instance's.
     _callTranscriber('prepare').then((state) => {
-      if (state && state.loading && !this._stopped) this._loading(state);
+      if (state && state.loading) watchWhisperLoad(state);
     }, () => {});
     this._open().catch((err) => {
       if (this._stopped) return;
@@ -462,7 +462,7 @@ export class WhisperRecognition {
       if (!this.onresult) return;
       const reply = await _callTranscriber('transcribe', audio, speechLanguage() || null);
       if (reply && reply.loading) {
-        this._loading(reply);
+        watchWhisperLoad(reply);
         if (Date.now() > deadline) throw new Error('Whisper did not finish loading');
         await new Promise((r) => setTimeout(r, _LOADING_RETRY_MS));
         continue;
@@ -478,12 +478,6 @@ export class WhisperRecognition {
       }
       return;
     }
-  }
-
-  _loading(state) {
-    if (this._announcedLoading) return;
-    this._announcedLoading = true;
-    if (this.onloading) this.onloading({ model: state.model || '' });
   }
 
   _fail(code, message) {

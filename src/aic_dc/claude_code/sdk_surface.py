@@ -128,6 +128,14 @@ PENDING_OPTIONS: dict[str, str] = {
     "`python -m` launch, and the `aic-dc` console script is not one, so "
     "nothing is sent today. Setting it is an outward-facing choice to "
     "identify ourselves to Anthropic, which wants deciding, not defaulting.",
+    "wait_for_background_agents": "keeps receive_response() open past the "
+    "first result until background sub-agents finish. The session reads "
+    "receive_messages() and ends a pump on its own terms, so there is "
+    "nothing here for it to extend.",
+    "ask_when_auto_mode_cannot_check": "sends can_use_tool the calls auto "
+    "mode's safety check could not judge, instead of refusing them. A person "
+    "does answer our dialog, so it is a fit, but the dialog would have to "
+    "say the call is unchecked (`auto_mode_unchecked`) before we ask.",
     "continue_conversation": "resumes the most recent session implicitly. "
     "We pass `resume` with an explicit session ID, which is what the "
     "session browser needs; the implicit form also demands "

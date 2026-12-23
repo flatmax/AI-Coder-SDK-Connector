@@ -1201,6 +1201,8 @@ export function onRecognitionError(panel, event) {
     network: 'Speech recognition network error',
     // Whisper (whisper-recognition.js): the host could not transcribe.
     transcription: 'Whisper could not transcribe',
+    // Whisper's model failed to load on the host (speech-to-text.js).
+    'whisper-load': 'Whisper could not start',
   };
   const base = messages[errorCode] || `Speech error: ${errorCode}`;
   // Whisper's errors carry the host's reason, which is the useful part
@@ -1212,8 +1214,9 @@ export function onRecognitionError(panel, event) {
 
 /**
  * Progress worth knowing from dictation that is not an error — today,
- * that Whisper's model is still loading on the host, so a long first
- * pause before any text appears is explained.
+ * that Whisper's model is downloading on the host (the 🎤 button shows
+ * how far), and then that it is ready, so a long first pause before any
+ * text appears is explained.
  */
 export function onDictationNotice(panel, event) {
   const message = event.detail?.message;

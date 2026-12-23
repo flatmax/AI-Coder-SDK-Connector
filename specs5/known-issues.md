@@ -518,3 +518,67 @@ subagent would be lost.
 Tests: `TestNonSubagentTasks`. These cover the orphan dropped, the orphan latched, an orphaned agent kept,
 and the id shape at its edges (8 or 10 characters, upper case, an `a` prefix, a non-CLI id). Removing
 the id rule was caught.
+
+---
+
+**Stop cannot reach main while it follows up on a subagent's report.** Raised 2026-12-20 from a live
+session. The user saw the composer stay open, with a blue Send and a pulsing dot, while main worked
+on a subagent's hand-back. They asked whether sending then was really safe. Not fixed. Nothing has
+been measured yet.
+
+**Sending is safe, by design.** `_take_main` hands main to the new turn at once. The CLI merges the
+prompt into the reply already under way ([`3-engine/session.md`](3-engine/session.md) § overlapping
+turns). The parked turn gets the synthetic closing result. `renderSendButton` in
+[`rendering.js`](../webapp/src/chat-panel/rendering.js) and [`5-webapp/chat.md`](5-webapp/chat.md)
+§ *Main's reply is shown while it runs* both state this.
+
+**The gap is Stop.** `EngineSession.interrupt` looks only at `_active_turn` or `_live_wake()`.
+`_active_turn` is cleared at the turn's first result. `_live_wake()` covers only a wake turn before
+its first result. So once main follows up on a turn that is still waiting on background work, nothing
+can interrupt it. `cancel_streaming` answers `idle`, and the browser shows no Stop. That rule is honest
+about what the engine can do. The result is an inconsistency the user can see:
+
+- **A wake turn** shows Stop and holds the composer. This is a background Bash or Monitor waking main
+  after its turn has retired. The entry above calls this deliberate.
+- **A follow-up on a live turn's subagent** shows Send with a dot, and there is no way to stop it.
+
+**Open before building.** Two things are unknown:
+
+- What `client.interrupt()` does when main is mid-reply and a background subagent is still running.
+  Does it stop only main's generation, or does it also stop the subagent?
+- Where the interrupted reply's result would go. The drain watchdog waits on `active.done`, which a
+  settled turn has already set.
+
+Measure both with a probe before widening `interrupt` to `self._main` while `_main_open`.
+
+**`aic-dc --collab` does not start.** Found 2026-12-24 while building `--allow`. It exits with status 1
+before the WebSocket server starts:
+
+```
+main.py: server.add_service(collab_instance)
+AttributeError: 'CollabServer' object has no attribute 'add_service'
+```
+
+`add_service` belongs to the `RpcServer` wrapper. `CollabServer` is the inner jrpc-oo server and has only
+`add_class`, and `main.run` registers every other service on `server` the same way. The tests build a
+`CollabServer` directly and never go through `run`, so they pass. **Not fixed:** collaboration is paused
+([`next.md`](next.md) § E), and this belongs with reopening it.
+
+**One more to fix with it.** `antigravity/service.py` § `_localhost_available` calls
+`collab.has_localhost_client()`, which `Collab` does not have. The exception is caught and the answer
+becomes "yes", so a session with only remote participants would wait on a prompt nobody can answer. The
+test passes because its stub has the method. The Claude service asks `get_connected_clients()` instead.
+
+---
+
+**Whisper on a GPU has been tried on one machine only.** Built 2026-12-24
+([`5-webapp/speech.md`](5-webapp/speech.md) § *Which engine runs it*) and verified through the real service
+on a Radeon 860M with recorded clips. **Still to check:**
+
+- **An NVIDIA machine.** `auto` picks faster-whisper there because CTranslate2 counts the GPU, which it does
+  without checking for cuBLAS and cuDNN. If they are missing, the expected result is an error on every
+  utterance rather than a fallback. Read, not run.
+- **A real microphone** through the voice gate. Look for `no speech heard` in the log if words go missing.
+
+**Passed over:** CTranslate2's own ROCm wheels (GitHub releases, not PyPI). They are built for `gfx1150` and
+`gfx1151` but not this machine's `gfx1152`, and need the ROCm libraries.

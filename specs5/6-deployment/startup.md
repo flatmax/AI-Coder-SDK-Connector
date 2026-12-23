@@ -106,6 +106,7 @@ the banner's reason as its placeholder.
 | `--dev` | false | Run local dev server (Vite) |
 | `--preview` | false | Build and preview (Vite) |
 | `--verbose` | false | Debug logging |
+| `--allow HOST` | none | Another machine that may operate this session, by IPv4 address or hostname. Repeatable. Listens on all interfaces and refuses every machine not named ([CC-24](../plan/decisions.md#cc-24)). An error with `--collab`, `--dev` or `--preview` |
 | `--collab` | false | Enable collaboration mode (listen on all interfaces, admission-gated) |
 ## Port Selection
 - Find-available-port helper tries binding to loopback on consecutive ports starting from the configured default
@@ -179,10 +180,11 @@ itself can be relied on, so each consequence that outlives the process is handle
 |---|---|
 | File access | Paths resolved relative to repo root; parent-directory traversal rejected |
 | Git operations | Local only (except shallow clones for URL fetching) |
-| WebSocket binding | Loopback by default; all interfaces only when collaboration flag is set |
+| Listener binding | Loopback by default; all interfaces only with `--allow` or the collaboration flag |
+| Other machines | With `--allow`, both listeners answer 403 to any machine not named. A named machine has the same control as this one ([CC-24](../plan/decisions.md#cc-24)) |
 | WebSocket origin | Pages on other sites refused without the collaboration flag ([`../1-foundation/rpc-transport.md`](../1-foundation/rpc-transport.md)). **No check with it** — specified, not built ([`../4-features/collaboration.md`](../4-features/collaboration.md) § *Origin Check*) |
-| Agent tool calls | Gated by the permission layer; write and exec classes always reach a human on localhost unless a rule or mode says otherwise ([`../3-engine/permissions.md`](../3-engine/permissions.md)) |
-| Permission decisions | Localhost clients only; non-localhost participants see requests read-only ([`../4-features/collaboration.md`](../4-features/collaboration.md)) |
+| Agent tool calls | Gated by the permission layer; write and exec classes always reach a human who may answer unless a rule or mode says otherwise ([`../3-engine/permissions.md`](../3-engine/permissions.md)) |
+| Permission decisions | Localhost clients, and machines named with `--allow`; collaboration participants see requests read-only ([`../4-features/collaboration.md`](../4-features/collaboration.md)) |
 | Credentials | Never read, written, logged, or forwarded. The CLI owns them; AIC⚡DC reports only which source was resolved |
 | Settings writes | Only `.claude/settings.json` and `.claude/settings.local.json`, only through the permission layer's rule writer, only on an explicit "always allow" |
 
