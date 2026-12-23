@@ -7,10 +7,12 @@ line in each direction:
 - out, while starting: ``{"event": "progress", "phase": "downloading", "done",
   "total"}`` (bytes, at most twice a second) while the model downloads, then
   ``{"event": "progress", "phase": "loading"}`` once its files are on disk
-- out, once: ``{"event": "ready", "model", "load_seconds"}`` after the model
-  loads, or ``{"event": "error", "error"}`` if it cannot, then exit
+- out, once: ``{"event": "ready", "model", "load_seconds", "running_on"}`` after
+  the model loads, or ``{"event": "error", "error"}`` if it cannot, then exit
 - in: ``{"id", "op": "transcribe", "audio": <b64 int16 PCM>, "language"}``
-- out: ``{"id", "text", "language", "seconds"}`` or ``{"id", "error"}``
+- out: ``{"id", "text", "language", "seconds"}`` or ``{"id", "error"}``; with
+  ``"no_speech": true`` when whisper.cpp was not given the clip because the
+  voice detector heard no speech in it
 
 Requests are answered one at a time, in order. The worker exits when stdin
 closes — which is also what happens when the server dies, however it dies.
@@ -18,6 +20,12 @@ closes — which is also what happens when the server dies, however it dies.
 stdout carries only the protocol: file descriptor 1 is pointed at stderr
 before anything is imported, so a library that prints — from Python or from
 native code — cannot corrupt a reply.
+
+Which engine runs the model
+===========================
+faster-whisper on an NVIDIA GPU, else whisper.cpp on another Vulkan GPU
+(:mod:`aic_dc.whisper_cpp`), else faster-whisper on the CPU. Chosen before
+anything is downloaded, because the two take different model files.
 
 Why the download is a step of its own
 =====================================
@@ -162,6 +170,60 @@ def _fetch_model(name: str, send: Callable[[dict[str, Any]], None]) -> str:
     return download(name)
 
 
+def _cuda_present() -> bool:
+    try:
+        import ctranslate2
+
+        return ctranslate2.get_cuda_device_count() > 0
+    except Exception:  # noqa: BLE001 - no answer is no GPU
+        return False
+
+
+def _load_model(
+    settings: dict[str, Any], send: Callable[[dict[str, Any]], None],
+) -> tuple[Any, str]:
+    """The loaded model and what it runs on, in words for the log."""
+    name = settings.get("model") or "large-v3-turbo"
+    device = settings.get("device") or "auto"
+    threads = int(settings.get("cpu_threads") or 0)
+
+    if device == "vulkan" or (device == "auto" and not _cuda_present()):
+        from aic_dc import whisper_cpp
+
+        gpu = whisper_cpp.find_gpu()
+        if gpu and whisper_cpp.has_model(name):
+            try:
+                path = whisper_cpp.fetch_model(
+                    name, _reporting_bar(_DownloadProgress(send)),
+                )
+                send({"event": "progress", "phase": "loading"})
+                model = whisper_cpp.WhisperCppModel(path, threads=threads)
+                return model, f"{gpu} (whisper.cpp)"
+            except Exception as exc:  # noqa: BLE001 - the CPU still works
+                if device == "vulkan":
+                    raise
+                print(f"whisper.cpp failed, using the CPU: {exc}", file=sys.stderr)
+        elif device == "vulkan":
+            raise RuntimeError(
+                f"whisper.cpp has no model called {name!r}" if gpu else
+                "whisper_device is vulkan, but whisper-server is not installed "
+                "or found no Vulkan GPU"
+            )
+
+    from faster_whisper import WhisperModel
+
+    path = _fetch_model(name, send)
+    send({"event": "progress", "phase": "loading"})
+    model = WhisperModel(
+        path,
+        device=device,
+        compute_type=settings.get("compute_type") or "int8",
+        cpu_threads=threads,
+    )
+    used = getattr(getattr(model, "model", None), "device", None) or device
+    return model, f"{used} (faster-whisper)"
+
+
 def main(argv: list[str]) -> int:
     # The protocol keeps the real stdout; fd 1 itself becomes stderr, so
     # native code writing to it (not only Python's print) lands in the log.
@@ -186,16 +248,7 @@ def main(argv: list[str]) -> int:
 
     started = time.monotonic()
     try:
-        from faster_whisper import WhisperModel
-
-        path = _fetch_model(settings.get("model") or "large-v3-turbo", send)
-        send({"event": "progress", "phase": "loading"})
-        model = WhisperModel(
-            path,
-            device=settings.get("device") or "auto",
-            compute_type=settings.get("compute_type") or "int8",
-            cpu_threads=int(settings.get("cpu_threads") or 0),
-        )
+        model, running_on = _load_model(settings, send)
     except Exception as exc:  # noqa: BLE001 - reported to the parent
         send({"event": "error", "error": f"{type(exc).__name__}: {exc}"})
         return 1
@@ -203,6 +256,7 @@ def main(argv: list[str]) -> int:
         "event": "ready",
         "model": settings.get("model"),
         "load_seconds": round(time.monotonic() - started, 2),
+        "running_on": running_on,
     })
 
     from aic_dc.transcriber import run_transcription

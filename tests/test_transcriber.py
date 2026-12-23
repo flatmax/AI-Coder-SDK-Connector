@@ -8,6 +8,8 @@ Three layers:
 - The real worker process and pipe, against a stub ``faster_whisper``
   package put first on its ``PYTHONPATH`` — the protocol, the thread caps
   being lifted, and stdout staying clean, without a 1.6 GB model.
+- The same process against a stub ``whisper-server`` program — which engine
+  is chosen, and that the server never outlives the worker.
 """
 
 from __future__ import annotations
@@ -15,13 +17,16 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
+import signal
 import struct
+import sys
 import textwrap
 from types import SimpleNamespace
 
 import pytest
 
 from aic_dc import transcriber as tr
+from aic_dc import whisper_cpp as wc
 from aic_dc import whisper_worker as ww
 from aic_dc.transcriber import Transcriber, WorkerError, run_transcription
 
@@ -407,6 +412,17 @@ _STUB_UTILS = textwrap.dedent('''
 ''')
 
 
+#: faster_whisper.vad: speech is any sample that is not zero.
+_STUB_VAD = textwrap.dedent('''
+    class VadOptions:
+        def __init__(self, **kwargs):
+            pass
+
+    def get_speech_timestamps(audio, options):
+        return [{"start": 0, "end": len(audio)}] if audio.any() else []
+''')
+
+
 @pytest.fixture
 def stub_whisper(tmp_path, monkeypatch):
     pytest.importorskip("numpy")
@@ -415,12 +431,23 @@ def stub_whisper(tmp_path, monkeypatch):
     (pkg / "__init__.py").write_text(_STUB)
     (pkg / "tokenizer.py").write_text("_LANGUAGE_CODES = ('en', 'de')\n")
     (pkg / "utils.py").write_text(_STUB_UTILS)
+    (pkg / "vad.py").write_text(_STUB_VAD)
+    (tmp_path / "ctranslate2.py").write_text(
+        "import os\n"
+        "def get_cuda_device_count():\n"
+        "    return int(os.environ.get('STUB_CUDA', 0))\n"
+    )
+    # No whisper-server but the one a test puts here: a developer's own would
+    # otherwise be found, and used.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    monkeypatch.setenv("PATH", str(bin_dir))
     src = os.path.dirname(os.path.dirname(tr.__file__))
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(tmp_path), src]))
     # What main.py does to the server, which the worker must undo.
     monkeypatch.setenv("OPENBLAS_NUM_THREADS", "1")
     monkeypatch.setenv("OMP_NUM_THREADS", "1")
-    yield
+    yield tmp_path
     tr.kill_workers()
 
 
@@ -496,3 +523,241 @@ async def test_a_closing_loop_does_not_wait_on_a_live_worker(stub_whisper):
             task.cancel()
     await asyncio.sleep(0.5)
     assert not worker.alive
+
+
+# ---------------------------------------------------------------------------
+# whisper.cpp: the real worker process, against a stub whisper-server
+# ---------------------------------------------------------------------------
+
+_STUB_SERVER = textwrap.dedent('''\
+    #!{python}
+    import json, os, sys, wave
+    from email.parser import BytesParser
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from io import BytesIO
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    if "--help" in sys.argv:
+        print(open(os.path.join(here, "gpus")).read())
+        sys.exit(0)
+    with open(os.path.join(here, "pids"), "a") as f:
+        f.write(f"{{os.getpid()}}\\n")
+    args = dict(zip(sys.argv[1:], sys.argv[2:]))
+    if "broken" in args["-m"]:
+        sys.exit(3)
+    print("a transcript on stdout")
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            assert self.path == args["--request-path"] + "/inference"
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            head = f"Content-Type: {{self.headers['Content-Type']}}\\r\\n\\r\\n"
+            parts = BytesParser().parsebytes(head.encode() + body).get_payload()
+            form = {{p.get_param("name", header="content-disposition"):
+                    p.get_payload(decode=True) for p in parts}}
+            with wave.open(BytesIO(form.pop("file"))) as w:
+                assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (16000, 1, 2)
+                frames = w.getnframes()
+            if frames == 3:
+                os._exit(9)
+            fields = " ".join(f"{{k}}={{v.decode()}}" for k, v in sorted(form.items()))
+            reply, status = {{"text": f" n={{frames}}\\n {{fields}}\\n"}}, 200
+            if frames == 4:
+                reply, status = {{"error": "failed to process audio"}}, 500
+            data = json.dumps(reply).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    HTTPServer((args["--host"], int(args["--port"])), Handler).serve_forever()
+''')
+
+_RADEON = (
+    "ggml_vulkan: Found 1 Vulkan devices:\n"
+    "ggml_vulkan: 0 = AMD Radeon 860M Graphics (RADV KRACKAN1) (radv) | uma: 1 | fp16: 1\n"
+)
+
+
+@pytest.fixture
+def stub_server(stub_whisper):
+    """A whisper-server on PATH that found a Radeon, and a model file."""
+    if sys.platform != "linux":
+        pytest.skip("whisper.cpp is used on Linux only")
+    bin_dir = stub_whisper / "bin"
+    server = bin_dir / "whisper-server"
+    server.write_text(_STUB_SERVER.format(python=sys.executable))
+    server.chmod(0o755)
+    (bin_dir / "gpus").write_text(_RADEON)
+    model = stub_whisper / "ggml-test.bin"
+    model.write_bytes(b"")
+    return SimpleNamespace(bin=bin_dir, model=str(model), settings={
+        **tr.DEFAULT_SETTINGS, "model": str(model),
+    })
+
+
+def _pids(stub) -> list[int]:
+    path = stub.bin / "pids"
+    return [int(n) for n in path.read_text().split()] if path.exists() else []
+
+
+async def _gone(pid: int) -> bool:
+    for _ in range(100):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        await asyncio.sleep(0.02)
+    return False
+
+
+async def test_whisper_cpp_is_used_on_a_vulkan_gpu(stub_server):
+    worker = tr._Worker(stub_server.settings)
+    await worker.start()
+    try:
+        assert worker.running_on == "AMD Radeon 860M Graphics (whisper.cpp)"
+        reply = await worker.request(
+            {"op": "transcribe", "audio": _pcm([1] * 8), "language": "en-AU"},
+        )
+        # Segments joined, the clip's length untouched.
+        assert reply["text"] == "n=8 beam_size=5 language=en response_format=json"
+        reply = await worker.request({"op": "transcribe", "audio": _pcm([1] * 8)})
+        assert "language=auto" in reply["text"]
+    finally:
+        worker.kill()
+
+
+async def test_a_clip_with_speech_in_it_is_sent_whole(stub_server):
+    worker = tr._Worker(stub_server.settings)
+    await worker.start()
+    try:
+        quiet_ends = [0] * 5000 + [9] * 10 + [0] * 5000
+        reply = await worker.request({"op": "transcribe", "audio": _pcm(quiet_ends)})
+        assert reply["text"].startswith("n=10010 ")
+        assert "no_speech" not in reply
+    finally:
+        worker.kill()
+
+
+async def test_a_clip_without_speech_is_never_sent(stub_server, caplog):
+    caplog.set_level("INFO", logger=tr.__name__)
+    service = Transcriber(SimpleNamespace(speech_config=stub_server.settings))
+    try:
+        # Four samples would be answered with an error if they were sent.
+        out = await service.transcribe(_pcm([0] * 4))
+        assert out["text"] == "" and "no_speech" not in out
+        assert "no speech heard" in caplog.text
+        assert service.is_available()["running_on"].startswith("AMD Radeon")
+    finally:
+        service._worker.kill()
+
+
+async def test_a_whisper_server_error_is_reported_and_survived(stub_server):
+    worker = tr._Worker(stub_server.settings)
+    await worker.start()
+    try:
+        reply = await worker.request({"op": "transcribe", "audio": _pcm([1] * 4)})
+        assert "failed to process audio" in reply["error"]
+        reply = await worker.request({"op": "transcribe", "audio": _pcm([1] * 5)})
+        assert reply["text"].startswith("n=5")
+        assert len(_pids(stub_server)) == 1
+    finally:
+        worker.kill()
+
+
+async def test_a_dead_whisper_server_is_restarted(stub_server):
+    worker = tr._Worker(stub_server.settings)
+    await worker.start()
+    try:
+        os.kill(_pids(stub_server)[0], signal.SIGKILL)
+        reply = await worker.request({"op": "transcribe", "audio": _pcm([1] * 5)})
+        assert reply["text"].startswith("n=5")
+        # A clip that kills it every time is an error, not a loop.
+        reply = await worker.request({"op": "transcribe", "audio": _pcm([1] * 3)})
+        assert "error" in reply
+        assert len(_pids(stub_server)) == 3
+    finally:
+        worker.kill()
+
+
+async def test_killing_the_worker_takes_whisper_server_with_it(stub_server):
+    worker = tr._Worker(stub_server.settings)
+    await worker.start()
+    pid = _pids(stub_server)[0]
+    os.kill(pid, 0)  # running
+    worker.kill()
+    assert await _gone(pid)
+
+
+@pytest.mark.parametrize("why, settings, gpus, cuda", [
+    ("an NVIDIA GPU is present", {}, _RADEON, "1"),
+    ("the CPU was asked for", {"device": "cpu"}, _RADEON, "0"),
+    ("Vulkan found nothing", {}, "ggml_vulkan: No devices found.\n", "0"),
+    ("whisper.cpp does not publish the model", {"model": "distil-large-v3"}, _RADEON, "0"),
+])
+async def test_faster_whisper_is_used_when(
+    stub_server, monkeypatch, why, settings, gpus, cuda,
+):
+    (stub_server.bin / "gpus").write_text(gpus)
+    monkeypatch.setenv("STUB_CUDA", cuda)
+    worker = tr._Worker({**stub_server.settings, **settings})
+    await worker.start()
+    try:
+        assert "(faster-whisper)" in worker.running_on, why
+        assert _pids(stub_server) == []
+    finally:
+        worker.kill()
+
+
+async def test_a_whisper_cpp_that_will_not_start_falls_back(stub_server, tmp_path):
+    broken = tmp_path / "broken.bin"
+    broken.write_bytes(b"")
+    settings = {**stub_server.settings, "model": str(broken)}
+    worker = tr._Worker(settings)
+    await worker.start()
+    worker.kill()
+    assert "(faster-whisper)" in worker.running_on
+    # Asked for by name, it is an error rather than a slow surprise.
+    with pytest.raises(WorkerError, match="whisper-server exited with 3"):
+        await tr._Worker({**settings, "device": "vulkan"}).start()
+
+
+async def test_vulkan_asked_for_without_a_gpu_says_so(stub_server):
+    (stub_server.bin / "gpus").write_text("")
+    with pytest.raises(WorkerError, match="found no Vulkan GPU"):
+        await tr._Worker({**stub_server.settings, "device": "vulkan"}).start()
+
+
+def test_whisper_cpp_model_names(tmp_path):
+    assert wc.has_model("large-v3-turbo") and wc.has_model("turbo")
+    assert not wc.has_model("distil-large-v3")
+    assert not wc.has_model(str(tmp_path / "absent.bin"))
+
+
+def test_whisper_cpp_downloads_only_its_own_file(tmp_path, monkeypatch):
+    hub = pytest.importorskip("huggingface_hub")
+    calls = []
+
+    def snapshot_download(repo, **kwargs):
+        calls.append((repo, kwargs["allow_patterns"], kwargs["tqdm_class"]))
+        return str(tmp_path)
+
+    monkeypatch.setattr(hub, "snapshot_download", snapshot_download)
+    with pytest.raises(FileNotFoundError, match="ggml-large-v3-turbo.bin"):
+        wc.fetch_model("turbo", list)
+    (tmp_path / "ggml-large-v3-turbo.bin").write_bytes(b"")
+    assert wc.fetch_model("turbo", list) == str(tmp_path / "ggml-large-v3-turbo.bin")
+    assert calls[0] == ("ggerganov/whisper.cpp", ["ggml-large-v3-turbo.bin"], list)
+
+
+def test_the_real_voice_detector_refuses_noise():
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("faster_whisper")
+    pytest.importorskip("onnxruntime")
+    t = np.arange(32000, dtype=np.float32) / 16000
+    hum = 0.3 * np.sin(2 * np.pi * 50 * t)
+    assert not wc.has_speech(np.zeros(32000, dtype=np.float32))
+    assert not wc.has_speech(hum.astype(np.float32))

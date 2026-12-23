@@ -568,3 +568,17 @@ AttributeError: 'CollabServer' object has no attribute 'add_service'
 `collab.has_localhost_client()`, which `Collab` does not have. The exception is caught and the answer
 becomes "yes", so a session with only remote participants would wait on a prompt nobody can answer. The
 test passes because its stub has the method. The Claude service asks `get_connected_clients()` instead.
+
+---
+
+**Whisper on a GPU has been tried on one machine only.** Built 2026-12-24
+([`5-webapp/speech.md`](5-webapp/speech.md) § *Which engine runs it*) and verified through the real service
+on a Radeon 860M with recorded clips. **Still to check:**
+
+- **An NVIDIA machine.** `auto` picks faster-whisper there because CTranslate2 counts the GPU, which it does
+  without checking for cuBLAS and cuDNN. If they are missing, the expected result is an error on every
+  utterance rather than a fallback. Read, not run.
+- **A real microphone** through the voice gate. Look for `no speech heard` in the log if words go missing.
+
+**Passed over:** CTranslate2's own ROCm wheels (GitHub releases, not PyPI). They are built for `gfx1150` and
+`gfx1151` but not this machine's `gfx1152`, and need the ROCm libraries.

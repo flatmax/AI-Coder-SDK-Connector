@@ -4,7 +4,8 @@
 the user's audio to the browser vendor's cloud (Microsoft's for Edge,
 Google's for Chrome). This service keeps it on the machine running AIC-DC:
 the browser records each utterance and sends it here as 16 kHz mono PCM, and
-faster-whisper turns it into text.
+Whisper turns it into text: faster-whisper, or whisper.cpp where that reaches a
+GPU faster-whisper cannot (:mod:`aic_dc.whisper_worker` chooses).
 
 Optional dependency
 ===================
@@ -171,6 +172,8 @@ class _Worker:
         self._stderr_tail: deque[str] = deque(maxlen=20)
         #: The worker's latest ``progress`` event, without ``event``.
         self.progress: dict[str, Any] = {"phase": "starting"}
+        #: What the model runs on, once loaded: "cpu (faster-whisper)".
+        self.running_on: str | None = None
 
     @property
     def alive(self) -> bool:
@@ -240,6 +243,7 @@ class _Worker:
                     continue
                 event = msg.get("event")
                 if event == "ready":
+                    self.running_on = msg.get("running_on")
                     if self._ready and not self._ready.done():
                         self._ready.set_result(msg)
                 elif event == "error":
@@ -328,7 +332,7 @@ class Transcriber:
         Cheap: a module lookup and some attribute reads. Never loads. While a
         load runs it also carries ``phase``, ``elapsed`` and, while the model
         downloads, ``downloaded`` and ``download_total`` (see the module
-        docstring).
+        docstring). Once loaded, ``running_on`` names the hardware and engine.
         """
         available = self._available()
         loading = self._load_task is not None and not self._load_task.done()
@@ -347,6 +351,8 @@ class Transcriber:
             out["error"] = self._load_error
         if loading:
             out.update(self._load_progress())
+        elif out["loaded"] and getattr(self._worker, "running_on", None):
+            out["running_on"] = self._worker.running_on
         return out
 
     async def prepare(self) -> dict[str, Any]:
@@ -393,6 +399,10 @@ class Transcriber:
             logger.warning("Whisper transcription failed: %s", exc)
             return {"error": f"transcription failed: {exc}"}
         reply.pop("id", None)
+        if reply.pop("no_speech", False):
+            # Said out loud, so a dictation that goes missing can be traced.
+            logger.info("Whisper: no speech heard in a %.1f s clip; nothing typed",
+                        len(audio_b64) * 3 / 4 / (SAMPLE_RATE * 2))
         if "error" not in reply:
             reply.setdefault("seconds", round(time.monotonic() - started, 3))
         return reply
@@ -460,8 +470,9 @@ class Transcriber:
                            settings["model"], self._load_error)
             worker.kill()
             raise
-        logger.info("Whisper (%s) ready in %.1fs",
-                    settings["model"], time.monotonic() - started)
+        logger.info("Whisper (%s) ready in %.1fs on %s",
+                    settings["model"], time.monotonic() - started,
+                    getattr(worker, "running_on", None) or "an unnamed device")
 
 
 # ---------------------------------------------------------------------------
@@ -521,16 +532,19 @@ def run_transcription(
             # Each utterance stands alone; carrying text across them is how
             # Whisper ends up repeating a phrase forever.
             condition_on_previous_text=False,
-            # Trims silence the browser's detector left at either end, and
-            # drops an utterance that was only noise — which is where
-            # Whisper otherwise hallucinates "Thank you."
+            # Drops an utterance that was only noise — which is where Whisper
+            # otherwise hallucinates "Thank you." faster-whisper also trims
+            # the silence the browser's detector left; whisper.cpp does not.
             vad_filter=True,
         )
         text = "".join(segment.text for segment in segments).strip()
     except Exception as exc:  # noqa: BLE001 - reported, not raised
         return {"error": f"transcription failed: {exc}"}
-    return {
+    reply = {
         "text": text,
         "language": getattr(info, "language", None),
         "seconds": round(time.monotonic() - started, 3),
     }
+    if getattr(info, "no_speech", False):
+        reply["no_speech"] = True
+    return reply

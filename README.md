@@ -271,6 +271,9 @@ uv sync --extra docs
 # (large-v3-turbo, ~1.6 GB) downloads on first use. Without it the mic
 # uses the browser's speech service, which sends audio to Microsoft/Google.
 uv sync --extra whisper
+# It uses an NVIDIA GPU by itself (given cuBLAS 12 and cuDNN 9). For an AMD
+# or Intel GPU on Linux, also install whisper.cpp with its Vulkan backend.
+# Ubuntu 26.04: sudo apt install whisper.cpp libggml0-backend-vulkan
 
 # The Antigravity SDK engine and its consultant tools — adds 135.2 MiB,
 # almost all of it the bundled localharness binary. Not needed for the
@@ -339,7 +342,7 @@ The permission-mode and effort value sets are read from the SDK's own type alias
 | `doc_convert` | `enabled`, `extensions`, `max_source_size_mb` |
 | `doc_index` | `keyword_model`, `keywords_enabled`, `keywords_top_n`, `keywords_ngram_range`, `keywords_min_section_chars`, `keywords_min_score`, `keywords_diversity`, `keywords_tfidf_fallback_chars`, `keywords_max_doc_freq` |
 | `history` | `session_dir_warning_bytes`, `mirror_gap_tolerance` |
-| `speech` | `whisper_model` (`large-v3-turbo`), `whisper_device`, `whisper_compute_type`, `whisper_cpu_threads` (`0` = half the CPUs), `whisper_beam_size` — local Whisper dictation; read when the worker starts |
+| `speech` | `whisper_model` (`large-v3-turbo`), `whisper_device` (`auto`, `cpu`, `cuda` or `vulkan`), `whisper_compute_type`, `whisper_cpu_threads` (`0` = half the CPUs), `whisper_beam_size` — local Whisper dictation; read when the worker starts |
 | `engines` | `master` — `claude` (default), `antigravity` (the API-key transport) or `agy` (the subscription transport). Also switchable mid-run from the Settings tab; a name that did not mount falls back to `claude` with a warning |
 
 Full field reference: [specs5/1-foundation/configuration.md](specs5/1-foundation/configuration.md).
