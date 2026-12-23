@@ -6,8 +6,11 @@ Bidirectional JSON-RPC 2.0 over a single WebSocket connection, using the jrpc-oo
 
 - Single WebSocket carries all traffic, multiplexed by JSON-RPC request IDs
 - Browser is the client; Python process is the server
-- Localhost-only binding by default; all-interfaces binding when collaboration is enabled
+- Localhost-only binding by default; all-interfaces binding when collaboration is enabled or `--allow` names another machine
 - Without collaboration, a handshake whose `Origin` hostname is not `localhost`, `127.0.0.1` or `[::1]` is refused with a 403. Any port and either scheme. A handshake with no `Origin` is not a browser and is allowed. The bind keeps other machines out; this keeps out pages on other sites, which a browser on this machine would otherwise connect on their behalf, since the same-origin policy does not cover WebSockets. A sandboxed page's `null` origin is refused
+- With `--allow`, the handshake is refused with a 403 unless both of these hold ([CC-24](../plan/decisions.md#cc-24)). The static server applies the first to every request
+  - **The machine is allowed.** The peer address is this machine's own, or a listed address, or one a listed name resolves to. Names are looked up when something connects and an answer is kept for 10 seconds; a failed lookup matches nobody
+  - **The page is ours.** The `Origin` hostname is the address the connection arrived at, or this machine's hostname, bare or with `.local`. The loopback names above count only from this machine, because on another one `localhost` is that machine. Never compared with the `Host` header, which DNS rebinding controls
 - Port passed to browser via URL query parameter
 
 ## Transport Configuration

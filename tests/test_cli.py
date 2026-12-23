@@ -89,6 +89,7 @@ def test_main_accepts_all_documented_flags() -> None:
         ["--preview"],
         ["--verbose"],
         ["--collab"],
+        ["--allow", "tablet.local"],
         # Composite — several at once.
         ["--server-port", "19000", "--no-browser", "--verbose"],
     ]
@@ -114,6 +115,53 @@ def test_main_rejects_unknown_flag() -> None:
     with pytest.raises(SystemExit) as exc_info:
         main(["--does-not-exist"])
     assert exc_info.value.code == 2
+
+
+class TestAllow:
+    """``--allow HOST``. What it then does is in ``test_allowlist.py``."""
+
+    @staticmethod
+    def _launched_with(flags: list[str]) -> dict:
+        async def _noop(**_kwargs):
+            return None
+
+        with patch("aic_dc.main.run") as mock_run:
+            mock_run.side_effect = _noop
+            assert main(flags) == 0
+            return mock_run.call_args.kwargs
+
+    def test_reaches_the_launcher(self) -> None:
+        kwargs = self._launched_with(
+            ["--allow", "Tablet.local", "--allow", "192.168.1.20"]
+        )
+        assert kwargs["allow"] == ["tablet.local", "192.168.1.20"]
+
+    def test_nobody_by_default(self) -> None:
+        """Also after a launch that named someone: argparse appends to a
+        list, and the default must not be that list."""
+        self._launched_with(["--allow", "tablet.local"])
+        assert self._launched_with([])["allow"] == []
+
+    def test_a_bad_value_is_explained(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        with pytest.raises(SystemExit) as exc_info:
+            main(["--allow", "192.168.1.0/24"])
+        assert exc_info.value.code == 2
+        assert "Give one machine" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("flag", ["--collab", "--dev", "--preview"])
+    def test_refuses_modes_it_cannot_guard(
+        self, flag: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Those serve the whole network. Starting anyway would leave the
+        user believing the list was in force."""
+        with patch("aic_dc.main.run") as mock_run:
+            with pytest.raises(SystemExit) as exc_info:
+                main(["--allow", "tablet.local", flag])
+        assert exc_info.value.code == 2
+        assert not mock_run.called
+        assert "--allow" in capsys.readouterr().err
 
 
 class TestCheckEngine:

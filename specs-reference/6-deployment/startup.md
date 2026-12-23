@@ -195,6 +195,7 @@ Matches `argparse` parser in the CLI entry point:
 | `--dev` | false | flag (mutually exclusive with `--preview`) |
 | `--preview` | false | flag (mutually exclusive with `--dev`) |
 | `--verbose` | false | flag |
+| `--allow` | none | IPv4 address or hostname, repeatable (error with `--collab`, `--dev` or `--preview`) |
 | `--collab` | false | flag |
 
 The `--repo-path` argument accepts an absolute or relative path. Relative paths are resolved against the current working directory. If the resolved path is not a git repository, the server writes an instruction HTML page to a temp file, opens it as `file://` in the browser, and exits.

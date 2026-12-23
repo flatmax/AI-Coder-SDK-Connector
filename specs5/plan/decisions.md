@@ -772,3 +772,43 @@ a timeout would otherwise provide.
   it ([AG-25](../plan-ag/decisions.md#ag-25)).
 - **The responder never calls the caller.** Its questions ride its replies, so no turn is ever
   re-entered and no two processes wait on each other.
+
+---
+
+<a id="cc-24"></a>
+
+## CC-24 — `--allow HOST` gives named machines full control, outside collaboration **(user)**
+
+The user asked to name, by IP address or `.local` hostname, who may use the URL to operate the backend.
+`aic-dc --allow tablet.local --allow 192.168.1.20` does that. Both listeners bind every interface and
+answer 403 to any machine not named. A named machine gets what a browser on this one gets.
+
+**Why full control, when [CC-15](#cc-15--permission-prompts-are-localhost-only) forbids it.** CC-15 is
+about collaborators: other people, let in by a click. This is the user's own second machine, named on
+the command line by whoever could already run anything here. It *is* a remote-code-execution grant, made
+on purpose. CC-15 stands unchanged for `--collab`.
+
+**Why not a list inside `--collab`.** Collaboration makes remote clients read-only by design, and its
+restrictions are spread over every mutating RPC. Solo mode already serves several browsers with full
+control and no admission flow, so the only thing missing was who may connect.
+
+**Why names are looked up per connection.** The reason to use a name is that DHCP moves the address. An
+answer is kept for 10 seconds. A failed lookup matches nobody rather than falling back to the last known
+address, which another machine may have by then.
+
+**Why the page is checked as well as the machine.** The same-origin policy does not cover WebSockets, so
+any site open in an allowed machine's browser could otherwise connect with that machine's rights. The
+rule is in [`../1-foundation/rpc-transport.md`](../1-foundation/rpc-transport.md) § *Connection Model*.
+
+**Consequences:**
+
+- **An address is not an identity.** Someone on the same network can take a listed address, or answer
+  for a `.local` name, and the traffic is unencrypted. Acceptable on a trusted LAN, and the README says
+  so. A token or TLS would be the next step, and neither was asked for.
+- **`--dev` and `--preview` are refused.** Vite serves the page there and has no way to turn a machine
+  away. Starting anyway would leave the user believing the list was in force.
+- **IPv4 only.** The listeners bind `0.0.0.0`, so an IPv6 entry could never match and is an error.
+- **A page opened under any other name is refused**, for example `lappy.lan` from a router's DNS when
+  the hostname is `lappy`. The log says which addresses work.
+- **Dictation does not work from the other machine**, and copying may not: browsers restrict both to
+  secure contexts, and a plain-HTTP LAN page is not one.

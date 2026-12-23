@@ -144,6 +144,9 @@ deadline, with a reason recorded in the transcript naming the cause. A headless 
 cannot be driven into running commands by a remote collaborator — it degrades to something like
 `plan` mode rather than to something permissive.
 
+A machine named with `--allow` is not a collaborator and none of this applies to it: it answers like a
+browser on localhost ([CC-24](../plan/decisions.md#cc-24)).
+
 Concurrent localhost clients race: the first decision wins and the dialog closes on the others with
 a note saying who answered.
 

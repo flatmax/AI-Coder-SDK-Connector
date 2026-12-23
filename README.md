@@ -123,14 +123,14 @@ The plan of record, phase by phase, is [`specs5/plan-ag/`](specs5/plan-ag/) — 
 - **Show, do not summarise.** A permission prompt renders the diff. A tool card names the files it modified and links to them. A turn footer lists what changed in the repo. The panel's job is to make the agent's actions legible.
 - **Never print a number you did not measure.** Cost with no basis renders as absent, not as zero. A cache counter that was never reported is omitted, not printed as `0`. AIC⚡DC counts no tokens of its own.
 - **Git is a first-class citizen.** The file picker shows git status and diff stats natively, commit messages are generated from the diff, and code review runs through soft-reset rather than side branches.
-- **Local is the default.** The backend binds to loopback and refuses pages from other sites; LAN access requires an explicit `--collab`, which does not yet check where a page came from. All persistent state lives in the repo's `.aic-dc/` directory. No cloud sync, no telemetry.
+- **Local is the default.** The backend binds to loopback and refuses pages from other sites; LAN access is either `--allow HOST`, for the machines you name, or `--collab`, which does not yet check where a page came from. All persistent state lives in the repo's `.aic-dc/` directory. No cloud sync, no telemetry.
 - **Degrade, do not fail.** Keyword enrichment, document conversion, LibreOffice, make4ht, individual tree-sitter grammars, the second engine in either of its transports — the SDK wheel, the Gemini credential, the `agy` binary — and even the `aic-dc` MCP server can all be absent, and the rest of the app carries on. The `claude` CLI is the one hard prerequisite.
 - **Hide what an engine cannot report; never synthesise it.** A surface with no source data on the running engine disappears rather than rendering a blank or a plausible zero — and the browser decides by asking a capability descriptor, never by checking an engine's name, so a third engine costs a descriptor row rather than a sweep through the webapp.
 
 ---
 ## Architecture
 
-A single Python process runs an asyncio loop with two listeners: a static HTTP server for the webapp and a jrpc-oo WebSocket server for RPC. One `ThreadPoolExecutor` absorbs the CPU-bound work — tree-sitter parsing, keyword enrichment, document conversion — so the event loop stays free for WebSocket frames. Both listeners bind `127.0.0.1` unless `--collab` is passed.
+A single Python process runs an asyncio loop with two listeners: a static HTTP server for the webapp and a jrpc-oo WebSocket server for RPC. One `ThreadPoolExecutor` absorbs the CPU-bound work — tree-sitter parsing, keyword enrichment, document conversion — so the event loop stays free for WebSocket frames. Both listeners bind `127.0.0.1` unless `--allow` or `--collab` is passed.
 
 ```
  ┌──────────────────────────────────────────────────────────────────┐
@@ -382,8 +382,25 @@ Full field reference: [specs5/1-foundation/configuration.md](specs5/1-foundation
 | `--dev` | off | Run a local Vite dev server (hot reload) |
 | `--preview` | off | Build and serve the webapp locally |
 | `--verbose` | off | Debug-level logging |
+| `--allow HOST` | none | Let another machine operate this session, by IPv4 address or hostname. Repeatable. See [below](#using-it-from-another-machine) |
 | `--collab` | off | Collaboration mode — bind all interfaces, admission-gated |
 | `--experimental` | off | Unlock experimental UI affordances that are otherwise locked read-only. Editing the underlying JSON config directly works without the flag |
+
+### Using it from another machine
+
+Name each machine that may connect, by IPv4 address or hostname:
+
+```
+aic-dc --allow tablet.local --allow 192.168.1.20
+```
+
+The startup log prints the URL to open there, such as `http://<this-machine>.local:18999/?port=18080`. Open it by that name or by IP address: a page opened under any other name loads but cannot connect. Every other machine gets a 403 on both ports.
+
+- **An allowed machine has full control.** It can send prompts, answer permission prompts and use git, so it can run any command as you. For people who should only watch, that is `--collab`.
+- **Use it on a network you trust.** An address or a `.local` name is not proof of identity, and the traffic is plain HTTP. Elsewhere, leave `--allow` off and use an SSH tunnel.
+- **`.local` names are looked up by this machine**, again as they change, so a machine can move to a new address. `getent hosts tablet.local` shows whether Linux can find one.
+- **Dictation does not work there, and copy buttons may not.** Browsers restrict the microphone and clipboard to `localhost` and HTTPS pages.
+- **It serves the built webapp only**, so it cannot be combined with `--dev`, `--preview` or `--collab`. From a source checkout, run `npm run build` in `webapp/` first.
 
 ---
 ## Keyboard Shortcuts
@@ -547,6 +564,7 @@ AI-Coder-SDK-Connector/
 │   ├── rpc.py                       # jrpc-oo server transport
 │   ├── settings.py                  # config read / write / reload RPC
 │   ├── collab.py                    # multi-browser admission + restrictions
+│   ├── allowlist.py                 # --allow: which other machines may connect
 │   ├── engine_router.py             # one RPC namespace over N engines
 │   ├── capabilities.py              # per-engine surface descriptor
 │   ├── logging_setup.py             # structured stderr logging

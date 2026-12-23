@@ -550,3 +550,21 @@ about what the engine can do. The result is an inconsistency the user can see:
   settled turn has already set.
 
 Measure both with a probe before widening `interrupt` to `self._main` while `_main_open`.
+
+**`aic-dc --collab` does not start.** Found 2026-12-24 while building `--allow`. It exits with status 1
+before the WebSocket server starts:
+
+```
+main.py: server.add_service(collab_instance)
+AttributeError: 'CollabServer' object has no attribute 'add_service'
+```
+
+`add_service` belongs to the `RpcServer` wrapper. `CollabServer` is the inner jrpc-oo server and has only
+`add_class`, and `main.run` registers every other service on `server` the same way. The tests build a
+`CollabServer` directly and never go through `run`, so they pass. **Not fixed:** collaboration is paused
+([`next.md`](next.md) § E), and this belongs with reopening it.
+
+**One more to fix with it.** `antigravity/service.py` § `_localhost_available` calls
+`collab.has_localhost_client()`, which `Collab` does not have. The exception is caught and the answer
+becomes "yes", so a session with only remote participants would wait on a prompt nobody can answer. The
+test passes because its stub has the method. The Claude service asks `get_connected_clients()` instead.
