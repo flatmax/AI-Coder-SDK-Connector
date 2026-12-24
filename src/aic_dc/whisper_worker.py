@@ -1,7 +1,8 @@
 """The Whisper worker process: ``python -m aic_dc.whisper_worker '<settings>'``.
 
 Started by :class:`aic_dc.transcriber.Transcriber`, which explains why it is a
-separate process (the server's single-thread OpenMP cap). One JSON object per
+separate process (the server's ``MKL_NUM_THREADS=1``, which cuts CTranslate2 to
+one thread for its matrix maths). One JSON object per
 line in each direction:
 
 - out, while starting: ``{"event": "progress", "phase": "downloading", "done",

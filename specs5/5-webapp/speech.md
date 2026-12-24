@@ -87,12 +87,17 @@ host.
   is switched on, so the load overlaps the user starting to speak. `large-v3-turbo` (the default) is
   ~1.6 GB downloaded once to the Hugging Face cache, then ~3 s to load
 - **In a worker process**, `python -m aic_dc.whisper_worker`, one JSON object per line over its
-  stdin/stdout. Why: `main.py` pins `OMP_NUM_THREADS` and the BLAS thread counts to 1 before anything
-  loads (the KeyBERT/OpenBLAS segfault fix), and CTranslate2 honours that cap whatever `cpu_threads` it is
-  given. Measured 2026-12-22, Intel Core Ultra X7 358H, `large-v3-turbo` int8, an 11 s clip: 11.3 s with
-  8 threads inside the capped environment and 11.9 s with 16; 4.0 s with 8 threads once uncapped
-  (beam 5: 4.4 s), and about 3.0 s through the service with Whisper's VAD trimming the clip. The worker is
-  started without the caps and with `OMP_NUM_THREADS` set to half the CPUs (8 beat 16 on that part). The
+  stdin/stdout. Why: `main.py` pins the BLAS and OpenMP thread counts to 1 before anything loads (the
+  KeyBERT/OpenBLAS segfault fix), and **`MKL_NUM_THREADS=1` is the one that hurts**: CTranslate2 does its
+  matrix maths in Intel MKL, which obeys that variable and ignores `cpu_threads`. `OMP_NUM_THREADS=1` alone
+  does no harm, because CTranslate2 sets its own OpenMP count from `cpu_threads`. Measured 2026-12-24,
+  Intel Core Ultra X7 358H (16 cores, no hyperthreading), quiet machine, `large-v3-turbo` int8, an 11 s
+  clip, 8 threads, after the model had loaded: 3.4–4.98 s with no limits; 4.56–4.89 s with only
+  `OMP_NUM_THREADS=1`; 13.2–15.3 s with only `MKL_NUM_THREADS=1`; 13.2–14.9 s with all five, as the server
+  sets them. Through the service, with Whisper's VAD trimming the clip, about 3.0 s (2026-12-22). The
+  2026-12-22 version of this section blamed `OMP_NUM_THREADS`; that run had inherited the MKL limit too.
+  The worker is started without any of the limits and with `OMP_NUM_THREADS` set to half the cores (8
+  beat 16 on that part, 2026-12-22). The
   same boundary keeps the model's memory out of the server and a native crash out of the editor; a dead
   worker is restarted by the next request
 - **Never waits past the browser's patience.** The browser abandons an RPC call at 75 s. A

@@ -17,14 +17,29 @@ PyAV, and the server process never needs either.
 
 Why the model runs in a worker process
 ======================================
-``main.py`` pins ``OMP_NUM_THREADS`` (and the BLAS equivalents) to 1 before
-anything loads, because threaded OpenBLAS segfaulted inside KeyBERT.
-CTranslate2 is an OpenMP program and honours that cap whatever
-``cpu_threads`` it is given. Measured 2026-12-22 on an Intel Core Ultra X7
-358H, ``large-v3-turbo`` int8 on an 11 s clip: 11.3 s inside the capped
-environment with 8 threads and 11.9 s with 16, against 4.0 s with 8 threads
-once the cap was lifted. Lifting it for the whole server would undo the
-KeyBERT fix, so Whisper gets its own process
+``main.py`` pins the BLAS and OpenMP thread counts to 1 before anything
+loads, because threaded OpenBLAS segfaulted inside KeyBERT. The one of those
+that slows Whisper is ``MKL_NUM_THREADS``: CTranslate2 does its matrix maths
+in Intel MKL, which obeys that variable and ignores ``cpu_threads``.
+``OMP_NUM_THREADS=1`` alone does no harm — CTranslate2 sets its own OpenMP
+thread count from ``cpu_threads``.
+
+Measured 2026-12-24 on an Intel Core Ultra X7 358H (16 cores, no
+hyperthreading), quiet machine, ``large-v3-turbo`` int8, an 11 s clip, 8
+threads, three runs each after the model had loaded:
+
+=====================================  ===============
+Limits set                             Transcription
+=====================================  ===============
+none                                   3.4–4.98 s
+``OMP_NUM_THREADS=1`` only             4.56–4.89 s
+``MKL_NUM_THREADS=1`` only             13.2–15.3 s
+all five (what the server sets)        13.2–14.9 s
+=====================================  ===============
+
+An earlier explanation (2026-12-22) blamed ``OMP_NUM_THREADS``; it was the
+MKL limit, which that run also inherited. Lifting the limits for the whole
+server would undo the KeyBERT fix, so Whisper gets its own process
 (:mod:`aic_dc.whisper_worker`) started without those variables. The same
 boundary keeps the model's ~1.6 GB out of the server and a native crash in
 it out of the editor.
@@ -102,6 +117,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 }
 
 #: Variables main.py sets to 1 for the KeyBERT fix, removed for the worker.
+#: ``MKL_NUM_THREADS`` is the one that matters to CTranslate2 (see the module
+#: docstring); the rest go too, so the worker's environment is not a puzzle.
 _THREAD_CAPS = (
     "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS",
     "BLIS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
@@ -125,9 +142,10 @@ def _probe_faster_whisper() -> bool:
 def resolve_threads(requested: int) -> int:
     """The worker's thread count: the setting, else half the CPUs.
 
-    Half rather than all: measured above, 8 threads beat 16 on a 16-thread
-    part (4.0 s against 4.9 s) — the second half are hyperthreads and
-    efficiency cores — and the editor and the agent want the rest.
+    Half rather than all: on a Core Ultra X7 358H (16 cores, no
+    hyperthreading, a mix of performance and efficiency cores) 8 threads beat
+    16 (4.0 s against 4.9 s, 2026-12-22), and the editor and the agent want
+    the rest.
     """
     if requested and requested > 0:
         return int(requested)
