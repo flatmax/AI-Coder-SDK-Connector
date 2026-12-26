@@ -12,8 +12,8 @@ line in each direction:
   the model loads, or ``{"event": "error", "error"}`` if it cannot, then exit
 - in: ``{"id", "op": "transcribe", "audio": <b64 int16 PCM>, "language"}``
 - out: ``{"id", "text", "language", "seconds"}`` or ``{"id", "error"}``; with
-  ``"no_speech": true`` when whisper.cpp was not given the clip because the
-  voice detector heard no speech in it
+  ``"no_speech": true`` and no text when the voice detector heard no speech in
+  the clip, or Whisper answered with punctuation alone
 
 Requests are answered one at a time, in order. The worker exits when stdin
 closes — which is also what happens when the server dies, however it dies.

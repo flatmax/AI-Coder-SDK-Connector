@@ -98,7 +98,7 @@ dev = [
 requires-dist = [
     { name = "aic-dc", extras = ["docs-convert", "docs-enrich"], marker = "extra == 'docs'" },
     { name = "claude-agent-sdk", specifier = ">=0.2.202" },
-    { name = "faster-whisper", marker = "extra == 'whisper'", specifier = ">=1.1" },
+    { name = "faster-whisper", marker = "extra == 'whisper'", specifier = ">=1.1.1" },
     { name = "google-antigravity", marker = "extra == 'antigravity'", specifier = ">=0.1.16" },
     { name = "huggingface-hub", marker = "extra == 'docs-enrich'", specifier = ">=0.24" },
     { name = "jrpc-oo", git = "https://github.com/flatmax/jrpc-oo.git" },

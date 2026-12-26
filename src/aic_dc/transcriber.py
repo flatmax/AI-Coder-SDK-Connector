@@ -116,6 +116,15 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "beam_size": 5,
 }
 
+#: What counts as speech: this much sound, in seconds, that the voice detector
+#: is this sure of. Both matter. Until 2026-12-26 one 32 ms frame at 0.2 was
+#: enough, and noise reaches that often: a third of the household noises tried
+#: got through, and Whisper typed "Thank you." or worse for them. Whisper's own
+#: confidence cannot catch it: it is as sure of those as of real speech.
+#: The measurements are in ``specs5/5-webapp/speech.md`` § The noise gate.
+_SPEECH_THRESHOLD = 0.5
+_MIN_SPEECH_S = 0.12
+
 #: Variables main.py sets to 1 for the KeyBERT fix, removed for the worker.
 #: ``MKL_NUM_THREADS`` is the one that matters to CTranslate2 (see the module
 #: docstring); the rest go too, so the worker's environment is not a puzzle.
@@ -528,6 +537,23 @@ def decode_pcm16(audio_b64: str) -> Any:
     return np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
 
 
+def has_speech(audio: Any) -> bool:
+    """Whether a clip holds enough speech to be worth transcribing.
+
+    A question, never an edit: the clip goes to Whisper as it is or not at all.
+    It is needed because Whisper answers noise with words, on either engine.
+    """
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    # With no padding and no silence bridged, what comes back is exactly the
+    # frames over the threshold, so adding them up is the time spent speaking.
+    spoken = get_speech_timestamps(audio, VadOptions(
+        threshold=_SPEECH_THRESHOLD, neg_threshold=_SPEECH_THRESHOLD,
+        min_silence_duration_ms=0, speech_pad_ms=0,
+    ))
+    return sum(s["end"] - s["start"] for s in spoken) >= _MIN_SPEECH_S * SAMPLE_RATE
+
+
 def run_transcription(
     model: Any, audio_b64: str, language: str | None, beam_size: int,
 ) -> dict[str, Any]:
@@ -543,6 +569,11 @@ def run_transcription(
     if not getattr(model, "is_multilingual", True):
         lang = None
     try:
+        if not has_speech(audio):
+            return {
+                "text": "", "language": lang, "no_speech": True,
+                "seconds": round(time.monotonic() - started, 3),
+            }
         segments, info = model.transcribe(
             audio,
             language=lang,
@@ -550,9 +581,8 @@ def run_transcription(
             # Each utterance stands alone; carrying text across them is how
             # Whisper ends up repeating a phrase forever.
             condition_on_previous_text=False,
-            # Drops an utterance that was only noise — which is where Whisper
-            # otherwise hallucinates "Thank you." faster-whisper also trims
-            # the silence the browser's detector left; whisper.cpp does not.
+            # Trims the silence the browser's detector left. whisper.cpp takes
+            # the clip whole. Clips of only noise were dropped above.
             vad_filter=True,
         )
         text = "".join(segment.text for segment in segments).strip()
@@ -563,6 +593,7 @@ def run_transcription(
         "language": getattr(info, "language", None),
         "seconds": round(time.monotonic() - started, 3),
     }
-    if getattr(info, "no_speech", False):
-        reply["no_speech"] = True
+    if not any(ch.isalnum() for ch in text):
+        # "." is Whisper's other answer to noise.
+        reply.update(text="", no_speech=True)
     return reply
