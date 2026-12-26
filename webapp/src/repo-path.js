@@ -7,7 +7,8 @@
 // (`specs5/plan/README.md`). And every `Repo` RPC takes a path relative to
 // the repo root, rejecting an absolute one outright rather than resolving it,
 // because resolving would be a way around the containment check
-// (`src/aic_dc/repo/paths.py`).
+// (`src/aic_dc/repo/paths.py`). The one exception is
+// `Repo.get_outside_image` (`imageReadMethod` below).
 //
 // Nothing used to convert between them, so clicking a tool card's file chip
 // asked the backend for `/home/you/repo/tests/thing.py`, got
@@ -72,6 +73,20 @@ export function setRepoRoot(root) {
  * the repository": `toRepoPath` returns the same absolute path for both. */
 export function getRepoRoot() {
   return repoRoot;
+}
+
+/**
+ * The `Repo` method that reads the image at `path`.
+ *
+ * A path with a repo-relative name goes through the contained read every
+ * other viewer uses. One without goes to `get_outside_image`, which takes
+ * absolute paths, reads images only, and refuses collaboration participants.
+ */
+export function imageReadMethod(path) {
+  const name = toRepoPath(path);
+  return typeof name === 'string' && isAbsolute(name)
+    ? 'Repo.get_outside_image'
+    : 'Repo.get_file_base64';
 }
 
 /**

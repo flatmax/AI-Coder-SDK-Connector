@@ -147,7 +147,7 @@ A tool card is the unit that carries what the agent *did*, as opposed to what it
 - Footer — duration, and the files the call modified (each clickable, navigating to the diff viewer)
 - **An image the call wrote is drawn under the footer, not only named in it** (2026-12-12). For each `.png`, `.jpg`/`.jpeg`, `.gif` or `.webp` in `files_modified` the card draws a thumbnail. It uses the pasted-image tile: click for the lightbox, 📎 to attach it to the next message. The bytes come from `Repo.get_file_base64`, read once per path when the card is first drawn and cached on the panel (`tool-images.js`). Before this, a generated image reached the repository and could not be seen anywhere in the app. The chip named it, and the chip opens the diff viewer, which refuses binary files. The chip now opens the picture in the read-only image viewer (2026-12-13, [image-viewer.md](image-viewer.md)); until then it opened nothing useful for an image. **What this does not do:** it draws nothing for a call that does not report the image in `files_modified`. The main chat's own `generate_image` MCP card is one such call (see [plan-ag/risks.md § AG-R-39](../plan-ag/risks.md))
 - **A picture the call answered with is previewed on its summary** (2026-12-13). A `Read` of an image, or a screenshot, returns the picture to the agent. Hovering the card's summary shows it, and the open body draws it. See § *Tool Result Images*
-- **A picture that cannot be shown says why, once.** A failed read is drawn as the missing-image tile with the reason on its tooltip. It is kept, not retried on every repaint. A path outside the repository is not read at all, because the read takes repository-relative paths only. An absolute path met before the repository root has been published is left unjudged, because `toRepoPath` returns the same string for "outside" and "not yet known"
+- **A picture that cannot be shown says why, once.** A failed read is drawn as the missing-image tile with the reason on its tooltip. It is kept, not retried on every repaint. A path outside the repository is read with `Repo.get_outside_image` (2026-12-26, § *Image Paths*); until then it was not read at all. An absolute path met before the repository root has been published is left unread, because `toRepoPath` returns the same string for "outside" and "not yet known"
 - **A file chip is labelled with the repo-relative path and carries the engine's absolute one on its tooltip**, per [shell.md § The Same Rule Names Files On Screen](shell.md#the-same-rule-names-files-on-screen). Every path on a card is absolute — the CLI's file tools require it — and an absolute label spends the chip's width on a prefix identical for every file in the repo, putting the part that identifies the file at the end that falls off. The chip is also width-bounded and elided, because the relative name fits the common case and not a deeply nested one
 - **The header's input summary names files by the same rule as everything else** (2026-08-28), so a `Read` reads `file_path=src/a.js`. It was the one place a raw absolute path still showed, and this entry used to say so and call it deliberate: the summary was a `key=value` join built server-side, it did not know which of its keys were paths, and teaching it looked like it needed a per-tool table of path keys — a *third* mechanism answering "absolute → relative" when there were already two. **There was no table.** A value that begins with the repo root is a path *by its shape*, which is the same discriminator the browser's rule already mirrors off the backend's own containment check, so every string value can be offered to `toRepoPath` and the rule declines the ones that are not paths. The join moved to the browser to be where that rule lives (`toolInputSummary`, `block-render.js`); it costs nothing on the wire, because both card builders already shipped the whole `input` dict beside the summary, and it gives live cards and cards read back off a transcript one builder where there were two. Two limits are worth naming: a path *inside* a value is left alone, because the rule renames a path and does not rewrite prose, so an `old_string` quoting an absolute path keeps it; and the cap still truncates from the front, so it falls on the tail
 - The engine kept its own one-liner over a tool input, and that is not a second copy of this: `summarise_tool_input` is the *permission dialog's* headline fallback and the exec payload's fallback when a call carries no `command` key, both of which must exist before a browser is in the picture. Nothing renders both strings, so they are free to differ, and re-pointing the card at that function to save a copy would undo this entry
@@ -355,18 +355,30 @@ the picture while it is hovered.
   same `Repo.get_file_base64` read on first hover, same per-panel cache, gone on leaving, pressing or
   scrolling. The hover is delegated from the message list, because the path is inside `unsafeHTML`
   where Lit binds no listeners
+- **A picture outside the repository is shown too** (2026-12-26, at the user's request, after hovering
+  `/tmp/fe2/w/top.png` gave only a refusal). An agent often leaves its renders in `/tmp`. The hover, the
+  tool cards' thumbnails and the image viewer all choose their read with `imageReadMethod`
+  (`webapp/src/repo-path.js`): `Repo.get_file_base64` for a path with a repo-relative name,
+  `Repo.get_outside_image` for one without. The second is a separate method so that every other caller
+  of the first keeps its containment check. What stands in for containment
+  ([`repo/files.py`](../../src/aic_dc/repo/files.py)):
+  - **Images only, judged by the file's first bytes**, not its extension. An image-named symlink to a
+    private text file is refused
+  - **Localhost only.** Participants may read the repository, not the rest of the host's disk
+    ([collaboration.md](../4-features/collaboration.md))
+  - **The backend does not check that the chat names the path.** The browser asks only for paths it
+    marked or a card reported, but the method itself reads any image the server's user can
 - **Final content only**, like mentions. A text block still streaming is redrawn per chunk, which would
   replace a hovered path under the pointer; it is marked once it reports `done`
 
 What it does not do:
 
-- **A path outside the repository shows no picture**, only the caption "Outside the repository, so not
-  previewed". `Repo.get_file_base64` reads inside the root and nowhere else
-  ([`repo/paths.py`](../../src/aic_dc/repo/paths.py)), the same limit the tool-card thumbnails accept.
-  Lifting it would mean a new backend read of arbitrary absolute paths, reachable by collaboration
-  participants as well as the host, and was not done without that decision being made. A `Read` card
-  for such a path does show its picture, because that one comes from the transcript (§ *Tool Result
-  Images*)
+- **A collaboration participant sees no picture from outside the repository**, only the caption
+  "Outside the repository, so only the host can view it". A `Read` card for such a path does show them
+  its picture, because that one comes from the transcript (§ *Tool Result Images*)
+- **Markdown image syntax is not resolved.** `![plan](/tmp/plan.png)` is drawn as an `<img>` whose
+  source the webapp server does not serve, and the path is in an attribute, so it is not marked either.
+  This is true inside the repository as well as outside it
 - **A repo-relative image path does not preview.** `image-test/red-circle.jpg` is a file mention.
   Clicking it opens the image viewer (2026-12-13), but hovering it shows nothing. Previewing it on
   hover is a small extension of the same delegation

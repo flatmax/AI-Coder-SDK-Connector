@@ -12,7 +12,7 @@ than re-listing them.
 
 ## Service: Repo (browser → server)
 
-- File I/O — get content (optionally at a version), write, create, exists, is-binary, base64 encode, delete
+- File I/O — get content (optionally at a version), write, create, exists, is-binary, base64 encode, read an image outside the repository (localhost only), delete
 - Git staging — stage, unstage, discard changes
 - File manipulation — rename file, rename directory
 - Tree and listing — full file tree with git status, flat sorted file list
@@ -121,7 +121,7 @@ replaced by the block-identity contract; the event name survives, its semantics 
 - Non-localhost participants in collaboration mode receive `{error: "restricted", reason: ...}` for restricted calls
 - Single-user mode (no collaboration flag) treats all callers as localhost
 - **`resolve_permission` is restricted even though it is not obviously mutating.** It authorises arbitrary `Bash`, which makes it the most powerful method in the inventory. See [`../3-engine/permissions.md` § Collaboration and authority](../3-engine/permissions.md#collaboration-and-authority)
-- Read-only introspection is unrestricted: a remote participant may watch a turn, read engine health, and inspect context usage. Watching is the point of collaboration
+- Read-only introspection is unrestricted: a remote participant may watch a turn, read engine health, and inspect context usage. Watching is the point of collaboration. The exception is `Repo.get_outside_image`, which reads the host's disk beyond the repository and is localhost-only
 
 ## Method Naming Convention
 

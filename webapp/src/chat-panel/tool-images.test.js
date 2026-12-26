@@ -11,7 +11,7 @@
 //      a spinner forever and not a retry per repaint.
 //   4. **Nothing is read before it can be judged.** An absolute path met
 //      before the repository root is published is left for a later repaint,
-//      not marked "outside the repository" for good.
+//      not sent to the outside-the-repository read.
 //   5. **A collapsed subagent row previews its pictures on hover**, read
 //      only when hovered, placed where the message area has room, and gone
 //      when the pointer leaves or the tab changes.
@@ -168,14 +168,25 @@ describe('a picture that cannot be shown', () => {
     expect(panel._toolImageData.get('out/pic.png')).toEqual({ error: 'boom' });
   });
 
-  it('marks a path outside the repository without reading it', () => {
+  it('gives the sentence of a refusal, not its code', async () => {
+    setRepoRoot(ROOT);
+    const panel = stubPanel({
+      rpcExtract: vi.fn(async () => ({ error: 'restricted', reason: 'Only the host' })),
+    });
+    await loadToolImage(panel, '/elsewhere/pic.png');
+    expect(panel._toolImageData.get('/elsewhere/pic.png')).toEqual({ error: 'Only the host' });
+  });
+
+  it('reads a path outside the repository by its absolute path, once', async () => {
     setRepoRoot(ROOT);
     const panel = stubPanel();
     const host = draw(renderToolImages(panel, ['/elsewhere/pic.png']));
+    await settle();
     render(renderToolImages(panel, ['/elsewhere/pic.png']), host);
-    expect(panel.rpcExtract).not.toHaveBeenCalled();
-    expect(host.querySelector('.message-image-missing').getAttribute('title'))
-      .toContain('Outside the repository');
+    expect(panel.rpcExtract).toHaveBeenCalledTimes(1);
+    expect(panel.rpcExtract)
+      .toHaveBeenCalledWith('Repo.get_outside_image', '/elsewhere/pic.png');
+    expect(host.querySelector('img.message-image').getAttribute('src')).toBe(DATA_URI);
   });
 
   it('waits for the repository root before judging an absolute path', async () => {

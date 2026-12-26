@@ -13,6 +13,7 @@ import {
   resetRepoRoot,
   setRepoRoot,
   toRepoPath,
+  imageReadMethod,
 } from './repo-path.js';
 
 const ROOT = '/home/dev/my-repo';
@@ -143,5 +144,19 @@ describe('the published root', () => {
     resetRepoRoot();
     expect(getRepoRoot()).toBe('');
     expect(toRepoPath(`${ROOT}/a.js`)).toBe(`${ROOT}/a.js`);
+  });
+});
+
+describe('imageReadMethod', () => {
+  it('uses the contained read for anything with a repo-relative name', () => {
+    setRepoRoot(ROOT);
+    expect(imageReadMethod('a.png')).toBe('Repo.get_file_base64');
+    expect(imageReadMethod(`${ROOT}/a.png`)).toBe('Repo.get_file_base64');
+  });
+
+  it('uses the outside read for an absolute path with none', () => {
+    setRepoRoot(ROOT);
+    expect(imageReadMethod('/tmp/a.png')).toBe('Repo.get_outside_image');
+    expect(imageReadMethod('C:/Temp/a.png')).toBe('Repo.get_outside_image');
   });
 });

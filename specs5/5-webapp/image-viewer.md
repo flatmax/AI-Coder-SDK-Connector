@@ -1,6 +1,6 @@
 # Image Viewer
 
-Read-only viewer for one raster image from the repository: PNG, JPEG, GIF or WebP. It is the third
+Read-only viewer for one raster image: PNG, JPEG, GIF or WebP. It is the third
 viewer in the shell's background layer, beside the diff viewer and the SVG viewer
 ([shell.md § Viewer Background](shell.md#viewer-background)). `webapp/src/image-viewer.js`.
 
@@ -25,13 +25,16 @@ function, so the formats the app draws are defined in one place.
   navigation and the `active-file-changed` handler all use them, so adding this viewer did not add a
   third branch to each
 - **An absolute path is opened by its repo-relative name.** That is the shell's one normalisation
-  ([shell.md § Viewer Background](shell.md#viewer-background)), and the read below accepts nothing else
+  ([shell.md § Viewer Background](shell.md#viewer-background)). A path outside the repository has no such
+  name and stays absolute
 
 ## Reading
 
 The working-tree file is read with `Repo.get_file_base64`. The SVG viewer, the markdown preview and the
-tool-card thumbnails use the same read, so this added no backend surface. It reads inside the repository
-root and nowhere else.
+tool-card thumbnails use the same read. It reads inside the repository root and nowhere else. An image
+outside the repository, opened from a file chip in the chat, is read with `Repo.get_outside_image`
+instead (2026-12-26), which reads images only and refuses collaboration participants
+([chat.md § Image Paths](chat.md#image-paths)).
 
 - **A failed open changes nothing on screen.** A toast says *"Could not open {path}: {reason}"* and
   the previous picture stays, as the diff viewer does. An empty read counts as a failure
@@ -89,7 +92,7 @@ Persistence](shell.md#file-and-viewport-persistence).
 - **Hold more than one file.** Opening another image replaces the current one
 - **Zoom beyond fit and 1:1**, or pan except by scrolling
 - **Stream large files.** The whole file is sent base64 over the websocket, which is the same limit the
-  thumbnails accept. `Repo.get_file_base64` has no size cap
+  thumbnails accept. Neither read has a size cap
 - **Open from the context menu's "Load in left/right panel".** That action reads with
   `Repo.get_file_content`, which refuses binary files, and dispatches `load-diff-panel` for every
   non-SVG file. It fails for an image with a toast, as it did before. Tracked in

@@ -44,6 +44,10 @@ BINARY_IMAGE_MIME_FALLBACK = {
     ".tiff": "image/tiff",
 }
 
+# How much of a file identifies it as an image. WebP needs the most:
+# ``RIFF``, a four-byte length, then ``WEBP``.
+IMAGE_PROBE_BYTES = 12
+
 # Default timeout for git subprocess calls. Long enough for big
 # operations on large repos (porcelain status on a multi-GB tree
 # can take a few seconds), short enough that a hung subprocess

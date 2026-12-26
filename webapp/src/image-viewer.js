@@ -1,4 +1,4 @@
-// ImageViewer — shows one raster image from the repository, read-only.
+// ImageViewer — shows one raster image, read-only.
 //
 // Governing spec: specs5/5-webapp/image-viewer.md
 //
@@ -10,7 +10,8 @@
 // What it does:
 //   - Reads the working-tree file with `Repo.get_file_base64`, the same read
 //     the SVG viewer, the markdown preview and the chat's image thumbnails
-//     use. No new backend surface.
+//     use. A file outside the repository, opened from a chip in the chat,
+//     is read with `Repo.get_outside_image` (`imageReadMethod`).
 //   - Draws it shrunk to fit the pane, never enlarged; a click or the corner
 //     button switches to actual size, scrolling when larger than the pane.
 //   - Reloads when `files-modified` names the open file, so a regenerated
@@ -27,12 +28,13 @@ import {
   extractBase64Uri,
   getRpcCall,
   rpcErrorMessage,
+  unwrapRpc,
 } from './diff-viewer/fetch.js';
-import { toRepoPath } from './repo-path.js';
+import { imageReadMethod, toRepoPath } from './repo-path.js';
 
 export class ImageViewer extends LitElement {
   static properties = {
-    /** Repo-relative path of the open image, or null. */
+    /** Path of the open image, or null: repo-relative when it is inside. */
     _path: { type: String, state: true },
     /** Its data URI; '' while nothing could be read. */
     _src: { type: String, state: true },
@@ -201,16 +203,11 @@ export class ImageViewer extends LitElement {
     const path = opts?.path;
     if (typeof path !== 'string' || !path) return;
     const generation = ++this._generation;
-    const read = this._reader();
+    const read = this._reader(path);
     let src = '';
     if (read) {
-      let problem = '';
-      try {
-        src = extractBase64Uri(await read(path));
-        if (!src) problem = 'the read returned no data';
-      } catch (err) {
-        problem = rpcErrorMessage(err);
-      }
+      let problem;
+      ({ src, problem } = await this._readImage(read, path));
       if (generation !== this._generation) return;
       if (problem) {
         this._toast(`Could not open ${toRepoPath(path)}: ${problem}`);
@@ -230,17 +227,10 @@ export class ImageViewer extends LitElement {
   /** Re-read the open image from disk. */
   async refreshOpenFiles() {
     const path = this._path;
-    const read = this._reader();
+    const read = this._reader(path);
     if (!path || !read) return;
     const generation = ++this._generation;
-    let src = '';
-    let problem = '';
-    try {
-      src = extractBase64Uri(await read(path));
-      if (!src) problem = 'the read returned no data';
-    } catch (err) {
-      problem = rpcErrorMessage(err);
-    }
+    const { src, problem } = await this._readImage(read, path);
     if (generation !== this._generation || path !== this._path) return;
     // Still the open file, so a failure is said in its place. A deleted file
     // is the usual cause, and a toast for a refresh nobody asked for would be
@@ -267,9 +257,24 @@ export class ImageViewer extends LitElement {
     return [];
   }
 
-  _reader() {
-    const read = getRpcCall()?.['Repo.get_file_base64'];
+  /** The RPC that reads `path`, or null while none is published. */
+  _reader(path) {
+    const read = getRpcCall()?.[imageReadMethod(path)];
     return typeof read === 'function' ? read : null;
+  }
+
+  /** Read `path`: its data URI, or '' and the problem. Never throws. */
+  async _readImage(read, path) {
+    try {
+      const reply = unwrapRpc(await read(path));
+      if (reply?.error) {
+        return { src: '', problem: String(reply.reason || reply.error) };
+      }
+      const src = extractBase64Uri(reply);
+      return { src, problem: src ? '' : 'the read returned no data' };
+    } catch (err) {
+      return { src: '', problem: rpcErrorMessage(err) };
+    }
   }
 
   _onFilesModified(event) {

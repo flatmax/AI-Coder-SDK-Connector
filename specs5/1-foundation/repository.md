@@ -6,6 +6,7 @@ The repository layer wraps version control and file I/O. It is exposed to the br
 
 - Read file content at working copy or at a named version
 - Read file as base64 data URI with auto-detected MIME type
+- Read an image by absolute path, inside the repository or not. The only read not contained in the root. The type comes from the file's first bytes, anything but PNG, JPEG, GIF or WebP is refused, and it is localhost-only
 - Write content (creates parent directories)
 - Create new file (error if exists)
 - Check existence

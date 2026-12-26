@@ -14,7 +14,7 @@ import base64
 from pathlib import Path
 from typing import Any
 
-from .errors import BINARY_PROBE_BYTES, RepoError
+from .errors import BINARY_PROBE_BYTES, IMAGE_PROBE_BYTES, RepoError
 
 
 class FilesMixin:
@@ -36,6 +36,8 @@ class FilesMixin:
     def _is_binary_bytes(data: bytes) -> bool: ...  # type: ignore[empty-body]
     @staticmethod
     def _detect_mime(path: Path) -> str: ...  # type: ignore[empty-body]
+    @staticmethod
+    def _sniff_image_mime(head: bytes) -> str | None: ...  # type: ignore[empty-body]
     def _check_localhost_only(self) -> dict[str, Any] | None: ...  # type: ignore[empty-body]
     def _get_write_lock(self, path: str | Path) -> asyncio.Lock: ...  # type: ignore[empty-body]
     def _fire_post_write(self, path: str | Path) -> None: ...  # type: ignore[empty-body]
@@ -183,6 +185,72 @@ class FilesMixin:
             raise RepoError(f"File not found: {path}")
         mime = self._detect_mime(absolute)
         payload = base64.b64encode(absolute.read_bytes()).decode("ascii")
+        return {"data_uri": f"data:{mime};base64,{payload}"}
+
+    def get_outside_image(self, path: str | Path) -> dict[str, str]:
+        """Read an image by absolute path, inside the repository or not.
+
+        The one read here that is not contained in the repository root.
+        The chat names pictures the agent left elsewhere, ``/tmp`` above
+        all, and the user wants to see them. Kept apart from
+        :meth:`get_file_base64` so every other caller of that method
+        keeps its containment check.
+
+        Two limits stand in for containment:
+
+        - **Images only, judged by content.** The first bytes must be a
+          PNG, JPEG, GIF or WebP signature. The extension is not
+          consulted, so ``x.png`` symlinked to a private text file is
+          refused.
+        - **Localhost only.** A collaboration participant may read the
+          repository, not the rest of the host's disk.
+
+        Parameters
+        ----------
+        path:
+            Absolute path to the image.
+
+        Returns
+        -------
+        dict
+            ``{"data_uri": "data:<mime>;base64,<payload>"}``, or the
+            ``restricted`` error shape for a non-localhost caller.
+
+        Raises
+        ------
+        RepoError
+            If the path is relative, there is no such file, it cannot
+            be read, or it is not one of the four image formats.
+        """
+        restricted = self._check_localhost_only()
+        if restricted is not None:
+            return {
+                **restricted,
+                "reason": (
+                    "Outside the repository, so only the host can view it"
+                ),
+            }
+        target = Path(path)
+        if not target.is_absolute():
+            raise RepoError(f"Not an absolute path: {path}")
+        try:
+            # is_file() is False for a FIFO or a device, which would
+            # otherwise block the read or never end it.
+            if not target.is_file():
+                raise RepoError(f"File not found: {path}")
+            with target.open("rb") as fh:
+                head = fh.read(IMAGE_PROBE_BYTES)
+                mime = self._sniff_image_mime(head)
+                if mime is None:
+                    raise RepoError(
+                        f"Not a PNG, JPEG, GIF or WebP image: {path}"
+                    )
+                data = head + fh.read()
+        except OSError as exc:
+            raise RepoError(
+                f"Could not read {path}: {exc.strerror or exc}"
+            ) from exc
+        payload = base64.b64encode(data).decode("ascii")
         return {"data_uri": f"data:{mime};base64,{payload}"}
 
     # ------------------------------------------------------------------
