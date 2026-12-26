@@ -77,7 +77,6 @@ import {
   loadSubagentFeedIfEmpty,
   tabIsFollowingUp,
 } from './tabs.js';
-import { peerHeaderOf } from './peer-conversation.js';
 import { formatResetTime, limitTypeLabel } from '../rate-limit.js';
 
 // ---------------------------------------------------------------
@@ -1480,22 +1479,24 @@ export function onUserMessage(panel, event) {
       ...(data.request_id ? { request_id: data.request_id } : {}),
     },
   ];
-  if (data.request_id && peerHeaderOf(content)) {
-    adoptPeerTurn(panel, data.request_id);
+  if (data.request_id) {
+    adoptObservedTurn(panel, data.request_id);
   }
 }
 
 /**
- * Take a peer's turn as this panel's own (CC-23).
+ * Take a turn this panel did not send as its own — a collaborator's prompt
+ * from another browser, or a peer's (CC-23).
  *
- * No browser sent it — the server started it for the caller — so no tab owns
- * its request id, and `liveOwner` would drop every chunk and the result with
- * it: the responder's user saw each question and none of the answers until a
- * reload read them back from the transcript. Adopted into `main` exactly as a
- * reconnect adopts a running turn, so the reply streams and settles like any
- * other.
+ * No tab here owns its request id, so `liveOwner` would drop every chunk and
+ * the result with it: the observer saw the prompt and none of the answer, and
+ * its composer kept offering Send instead of Stop, until a reload read the
+ * turn back from the transcript. The server admits one turn at a time and
+ * broadcasts `userMessage` before starting it, so an unowned id here is the
+ * turn about to run. Adopted into `main` exactly as a reconnect adopts a
+ * running turn, so the reply streams and settles like any other.
  */
-function adoptPeerTurn(panel, requestId) {
+function adoptObservedTurn(panel, requestId) {
   const tab = panel._tabs.get('main');
   if (!tab) return;
   if (tab.streaming && tab.currentRequestId === tab.wakeRequestId) {

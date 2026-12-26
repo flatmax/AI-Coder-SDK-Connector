@@ -9,7 +9,8 @@
 // So a card draws a thumbnail for each image file it wrote, in the same
 // tile a pasted image gets, with the same lightbox and re-attach button.
 // The bytes come from `Repo.get_file_base64`, the read the SVG viewer and
-// the markdown preview already use for repository images. They are fetched
+// the markdown preview already use for repository images, or from
+// `Repo.get_outside_image` for a file elsewhere on disk. They are fetched
 // once per path, when the card is first drawn, and cached on the panel.
 //
 // A subagent row shows the same pictures as a hover preview: the row is
@@ -21,10 +22,10 @@
 // marks the path when the message is rendered; this module shows it.
 //
 // And so does a card whose *result* was a picture: a `Read` of an image, a
-// browser screenshot. Those bytes are in the transcript, not necessarily in
-// the repository (`/tmp/…` is common), so they arrive as pointers resolved
-// through `history_image`, the read a pasted image uses, rather than
-// through `Repo.get_file_base64` (`toolResultImageRefs` below).
+// browser screenshot. Those bytes are in the transcript, not necessarily on
+// disk any more, so they arrive as pointers resolved through
+// `history_image`, the read a pasted image uses, rather than through a
+// `Repo` read (`toolResultImageRefs` below).
 //
 // Governing spec: specs5/5-webapp/chat.md § Tool Cards, § Tool Result
 // Images, § Subagent Activity and § Image Paths; the producers are
@@ -34,7 +35,7 @@
 import { html, nothing } from 'lit';
 
 import { fetchImageRef, IMAGE_TIMEOUT_MS, imageRefKey } from '../image-refs.js';
-import { getRepoRoot, toRepoPath } from '../repo-path.js';
+import { getRepoRoot, imageReadMethod, toRepoPath } from '../repo-path.js';
 import { withRpcTimeout } from '../rpc.js';
 import { isRasterImagePath } from '../viewer-routing.js';
 import { openLightbox, reattachImage } from './input.js';
@@ -70,11 +71,10 @@ export function blockImagePaths(blocks) {
  * failure is cached too. A file that could not be read is drawn as a
  * missing tile with the reason, and is not retried on every repaint.
  *
- * A path outside the repository is not read. `Repo.get_file_base64` takes
- * repository-relative paths only, and the chip beside the tile already shows
- * the absolute path. An absolute path read before the repository root is
- * published is neither read nor judged: it is left uncached, so the next
- * repaint after the root arrives tries again.
+ * A path outside the repository is read too, by `Repo.get_outside_image`
+ * (`imageReadMethod`). An absolute path met before the repository root is
+ * published is not read, because it cannot be told which read it needs: it
+ * is left uncached, so the next repaint after the root arrives tries again.
  */
 export async function loadToolImage(panel, path) {
   if (!panel) return;
@@ -83,29 +83,23 @@ export async function loadToolImage(panel, path) {
   if (cache.has(path)) return;
   const relative = toRepoPath(path);
   if (typeof relative !== 'string' || !relative) return;
-  if (relative.startsWith('/')) {
-    if (getRepoRoot()) {
-      cache.set(path, { error: 'Outside the repository, so not previewed' });
-    }
-    return;
-  }
+  if (relative.startsWith('/') && !getRepoRoot()) return;
   if (!panel.rpcConnected || typeof panel.rpcExtract !== 'function') return;
   cache.set(path, { pending: true });
+  const method = imageReadMethod(path);
   let entry;
   try {
     const result = await withRpcTimeout(
-      panel.rpcExtract('Repo.get_file_base64', relative),
+      panel.rpcExtract(method, relative),
       IMAGE_TIMEOUT_MS,
-      'get_file_base64',
+      method,
     );
-    entry = result && result.data_uri
+    // A `restricted` refusal carries its sentence in `reason`.
+    entry = result?.data_uri
       ? { dataUri: String(result.data_uri) }
-      : {
-        error: (result && result.error && String(result.error))
-          || 'That image could not be read',
-      };
+      : { error: String(result?.reason || result?.error || 'That image could not be read') };
   } catch (err) {
-    console.error('[chat-panel] get_file_base64 failed', err);
+    console.error(`[chat-panel] ${method} failed`, err);
     entry = { error: err?.message || 'That image could not be read' };
   }
   cache.set(path, entry);

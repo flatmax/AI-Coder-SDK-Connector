@@ -142,6 +142,69 @@ class TestFileRead:
             repo.get_file_base64("../secret")
 
 
+_IMAGE_HEADS = {
+    "image/png": b"\x89PNG\r\n\x1a\n rest",
+    "image/jpeg": b"\xff\xd8\xff\xe0 rest of it",
+    "image/gif": b"GIF89a rest of it",
+    "image/webp": b"RIFF\x10\x00\x00\x00WEBPVP8 rest",
+}
+
+
+class TestOutsideImage:
+    """``get_outside_image``: the one read not contained in the root."""
+
+    @pytest.mark.parametrize("mime", sorted(_IMAGE_HEADS))
+    def test_reads_each_format_outside_the_repo(
+        self, repo: Repo, tmp_path: Path, mime: str
+    ) -> None:
+        """The type comes from the content, so the name does not matter."""
+        picture = tmp_path / "elsewhere" / "picture"
+        picture.parent.mkdir()
+        picture.write_bytes(_IMAGE_HEADS[mime])
+        assert not picture.is_relative_to(repo.root)
+        uri = repo.get_outside_image(str(picture))["data_uri"]
+        head, payload = uri.split(",", 1)
+        assert head == f"data:{mime};base64"
+        assert base64.b64decode(payload) == _IMAGE_HEADS[mime]
+
+    def test_refuses_a_file_that_only_has_an_image_name(
+        self, repo: Repo, tmp_path: Path
+    ) -> None:
+        """An image-named symlink is not a way to read a private file."""
+        secret = tmp_path / "id_rsa"
+        secret.write_text("PRIVATE KEY")
+        link = tmp_path / "innocent.png"
+        link.symlink_to(secret)
+        with pytest.raises(RepoError, match="Not a PNG"):
+            repo.get_outside_image(str(link))
+
+    def test_refuses_an_empty_file(self, repo: Repo, tmp_path: Path) -> None:
+        (tmp_path / "empty.png").touch()
+        with pytest.raises(RepoError, match="Not a PNG"):
+            repo.get_outside_image(str(tmp_path / "empty.png"))
+
+    def test_missing_file_and_directory_raise(
+        self, repo: Repo, tmp_path: Path
+    ) -> None:
+        with pytest.raises(RepoError, match="File not found"):
+            repo.get_outside_image(str(tmp_path / "gone.png"))
+        with pytest.raises(RepoError, match="File not found"):
+            repo.get_outside_image(str(tmp_path))
+
+    def test_refuses_a_relative_path(self, repo: Repo) -> None:
+        """Relative paths have their own, contained, read."""
+        with pytest.raises(RepoError, match="Not an absolute path"):
+            repo.get_outside_image("../picture.png")
+
+    def test_the_contained_read_still_refuses_absolute_paths(
+        self, repo: Repo, tmp_path: Path
+    ) -> None:
+        picture = tmp_path / "picture.png"
+        picture.write_bytes(_IMAGE_HEADS["image/png"])
+        with pytest.raises(RepoError, match="Absolute paths not accepted"):
+            repo.get_file_base64(str(picture))
+
+
 class TestFileWrite:
     """Async file-writing methods: write, create, delete."""
 

@@ -142,7 +142,7 @@ docs = [
 # not at install. Without this extra the mic button uses the browser's
 # recogniser, as it always did.
 whisper = [
-    "faster-whisper>=1.1",
+    "faster-whisper>=1.1.1",
 ]
 
 # Developer tooling: test runner, linters.

@@ -12,7 +12,8 @@
 //   2. **Hovering shows the picture, read once**, by its repository name.
 //   3. **The preview goes when the hover does**: leaving the path, pressing,
 //      or scrolling. Moving within the path does not take it down.
-//   4. **A path that cannot be shown says why** instead of doing nothing.
+//   4. **A picture outside the repository shows too**, by its absolute path.
+//   5. **A path that cannot be shown says why** instead of doing nothing.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -24,11 +25,16 @@ const PIC = `${ROOT}/image-test/red-circle.jpg`;
 const DATA_URI = 'data:image/jpeg;base64,AAAA';
 
 let read;
+let readOutside;
 
 beforeEach(() => {
   setRepoRoot(ROOT);
   read = vi.fn(async () => ({ data_uri: DATA_URI }));
-  publishFakeRpc({ 'Repo.get_file_base64': read });
+  readOutside = vi.fn(async () => ({ data_uri: DATA_URI }));
+  publishFakeRpc({
+    'Repo.get_file_base64': read,
+    'Repo.get_outside_image': readOutside,
+  });
 });
 
 afterEach(() => resetRepoRoot());
@@ -111,15 +117,27 @@ describe('an image path in the chat', () => {
     expect(panel._imagePeek).toBeNull();
   });
 
-  it('says why a picture outside the repository is not shown', async () => {
+  it('shows a picture outside the repository', async () => {
     const outside = '/tmp/elsewhere/blue-square.png';
     const panel = await panelWith([{ role: 'user', content: `And ${outside}?` }]);
     pointer(paths(panel)[0], 'mouseover');
     await settle(panel);
+    expect(readOutside).toHaveBeenCalledWith(outside);
     expect(read).not.toHaveBeenCalled();
+    expect(peek(panel).querySelector('img').getAttribute('src')).toBe(DATA_URI);
+    expect(peek(panel).querySelector('figcaption').textContent).toBe(outside);
+  });
+
+  it('says why a picture cannot be shown', async () => {
+    const outside = '/tmp/elsewhere/blue-square.png';
+    const reason = 'Outside the repository, so only the host can view it';
+    readOutside.mockResolvedValue({ error: 'restricted', reason });
+    const panel = await panelWith([{ role: 'user', content: `And ${outside}?` }]);
+    pointer(paths(panel)[0], 'mouseover');
+    await settle(panel);
     expect(peek(panel).querySelector('img')).toBeNull();
     expect(peek(panel).querySelector('figcaption').textContent)
-      .toBe(`${outside}: Outside the repository, so not previewed`);
+      .toBe(`${outside}: ${reason}`);
   });
 
   it('leaves other hovers alone', async () => {

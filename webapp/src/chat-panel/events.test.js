@@ -1449,6 +1449,34 @@ describe('ChatPanel user-message event', () => {
       'message from another client',
     );
   });
+
+  it("streams and settles another client's turn", async () => {
+    // The other browser sent it, so no tab here owns its request id. Without
+    // adopting it, every chunk and the result were dropped and the composer
+    // kept showing Send through the whole turn.
+    publishFakeRpc({});
+    const p = mountPanel({ rpcConnected: true });
+    await settle(p);
+    pushEvent('user-message', { content: 'hi from elsewhere', request_id: 'other-1' });
+    await settle(p);
+    expect(p._streaming).toBe(true);
+
+    pushEvent('stream-chunk', {
+      requestId: 'other-1',
+      chunk: { block_id: 'b1', seq: 1, content: 'Hello back.', done: true },
+    });
+    await settle(p);
+    expect(p.shadowRoot.querySelector('.message-card.streaming')).not.toBeNull();
+
+    pushEvent('stream-complete', {
+      requestId: 'other-1',
+      result: { response: 'Hello back.' },
+    });
+    await settle(p);
+    expect(p.messages.map((m) => m.role)).toEqual(['user', 'assistant']);
+    expect(p.messages[1].content).toBe('Hello back.');
+    expect(p._streaming).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------------------

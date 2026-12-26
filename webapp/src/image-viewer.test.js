@@ -1,5 +1,4 @@
-// Tests for image-viewer.js: one raster image from the repository,
-// read-only.
+// Tests for image-viewer.js: one raster image, read-only.
 //
 // The properties worth failing over:
 //
@@ -89,6 +88,19 @@ describe('opening an image', () => {
     expect(el.hasOpenFiles).toBe(true);
   });
 
+  it('reads a file outside the repository by its absolute path', async () => {
+    const inside = fakeRead(async () => ({ data_uri: RED }));
+    const outside = vi.fn(async () => ({ data_uri: BLUE }));
+    globalThis.__sharedRpcOverride['Repo.get_outside_image'] = outside;
+    const el = mount();
+    await el.openFile({ path: '/tmp/fe2/w/top.png' });
+    await settle(el);
+    expect(outside).toHaveBeenCalledWith('/tmp/fe2/w/top.png');
+    expect(inside).not.toHaveBeenCalled();
+    expect(img(el).getAttribute('src')).toBe(BLUE);
+    expect(el.shadowRoot.querySelector('.label').textContent).toContain('/tmp/fe2/w/top.png');
+  });
+
   it('unwraps the envelope the live RPC returns', async () => {
     fakeRead(async () => ({ 'some-uuid': { data_uri: RED } }));
     const el = mount();
@@ -164,6 +176,14 @@ describe('a failed open', () => {
     expect(img(el).getAttribute('src')).toBe(RED);
     expect(el.shadowRoot.querySelector('.label').textContent).toContain('red.png');
     expect(seen).toEqual([]);
+  });
+
+  it('toasts the sentence of a refusal, enveloped as the live RPC sends it', async () => {
+    fakeRead(async () => ({ 'some-uuid': { error: 'restricted', reason: 'Only the host' } }));
+    const el = mount();
+    await el.openFile({ path: 'a.png' });
+    expect(toasts[0].message).toBe('Could not open a.png: Only the host');
+    expect(el.hasOpenFiles).toBe(false);
   });
 
   it('treats an empty read as a failure', async () => {

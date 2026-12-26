@@ -87,20 +87,26 @@ host.
   is switched on, so the load overlaps the user starting to speak. `large-v3-turbo` (the default) is
   ~1.6 GB downloaded once to the Hugging Face cache, then ~3 s to load
 - **In a worker process**, `python -m aic_dc.whisper_worker`, one JSON object per line over its
-  stdin/stdout. Why: `main.py` pins `OMP_NUM_THREADS` and the BLAS thread counts to 1 before anything
-  loads (the KeyBERT/OpenBLAS segfault fix), and CTranslate2 honours that cap whatever `cpu_threads` it is
-  given. Measured 2026-12-22, Intel Core Ultra X7 358H, `large-v3-turbo` int8, an 11 s clip: 11.3 s with
-  8 threads inside the capped environment and 11.9 s with 16; 4.0 s with 8 threads once uncapped
-  (beam 5: 4.4 s), and about 3.0 s through the service with Whisper's VAD trimming the clip. The worker is
-  started without the caps and with `OMP_NUM_THREADS` set to half the CPUs (8 beat 16 on that part). The
+  stdin/stdout. Why: `main.py` pins the BLAS and OpenMP thread counts to 1 before anything loads (the
+  KeyBERT/OpenBLAS segfault fix), and **`MKL_NUM_THREADS=1` is the one that hurts**: CTranslate2 does its
+  matrix maths in Intel MKL, which obeys that variable and ignores `cpu_threads`. `OMP_NUM_THREADS=1` alone
+  does no harm, because CTranslate2 sets its own OpenMP count from `cpu_threads`. Measured 2026-12-24,
+  Intel Core Ultra X7 358H (16 cores, no hyperthreading), quiet machine, `large-v3-turbo` int8, an 11 s
+  clip, 8 threads, after the model had loaded: 3.4–4.98 s with no limits; 4.56–4.89 s with only
+  `OMP_NUM_THREADS=1`; 13.2–15.3 s with only `MKL_NUM_THREADS=1`; 13.2–14.9 s with all five, as the server
+  sets them. Through the service, with Whisper's VAD trimming the clip, about 3.0 s (2026-12-22). The
+  2026-12-22 version of this section blamed `OMP_NUM_THREADS`; that run had inherited the MKL limit too.
+  The worker is started without any of the limits and with `OMP_NUM_THREADS` set to half the cores (8
+  beat 16 on that part, 2026-12-22). The
   same boundary keeps the model's memory out of the server and a native crash out of the editor; a dead
   worker is restarted by the next request
 - **Never waits past the browser's patience.** The browser abandons an RPC call at 75 s. A
   `transcribe` call waits up to 45 s for a loading model and then answers `{loading: true}`; one
   transcription over 60 s presumes the worker wedged, kills it, and reports an error
 - **Each utterance stands alone** (`condition_on_previous_text=False`, which is what stops Whisper
-  repeating a phrase forever), and a clip that is only noise is dropped (`vad_filter=True`).
-  faster-whisper's filter also trims silence; whisper.cpp's does not (§ Which engine runs it)
+  repeating a phrase forever), and a clip that is only noise is dropped before either engine sees it
+  (§ The noise gate). faster-whisper also trims silence out of the clip (`vad_filter=True`); whisper.cpp
+  is sent it whole
 - **Utterances over 60 s are refused**, checked on the encoded length before anything is decoded
 - **Not localhost-gated.** Transcribing changes nothing in the repo, and a participant's dictation costs
   the host no more than their chat messages do
@@ -142,16 +148,46 @@ Same text from both. A q8_0 model was no faster. Not naming a language costs ano
 - **It cannot outlive the worker.** The worker is killed outright at shutdown, so the kernel is asked to
   kill the server with it (`PR_SET_PDEATHSIG`, the reason for Linux only). A server that dies by itself is
   restarted once by the next clip
-- **The noise filter is a gate, never an edit.** Without one, whisper.cpp typed "so", "..." and "you" for 4 s
-  of brown noise, pink noise and silence. So Silero (already inside faster-whisper) is asked one question,
-  whether the clip holds any speech, and the clip is then sent whole or not at all: no word start clipped,
-  no pause cut
-- **The gate leans towards letting sound through**: threshold 0.2, not the usual 0.5. On 57 pieces of speech
-  0.3–0.8 s long, 0.5 rejected 12–26% of the clean ones and up to half of the quiet, noisy ones; 0.2 rejected
-  2–5% and at most 11%. Of 200 noises, 0.2 let through 8, all white noise. A dropped clip is logged, so a
-  dictation that goes missing can be traced to it
 
 **Not tried:** an NVIDIA or Intel GPU on either path.
+
+### The noise gate
+
+**Rebuilt 2026-12-26**, after the user reported words typed from background noise. Whisper answers noise with
+words, and the browser's detector only measures loudness, so a knock or a kettle reaches the host as an
+utterance.
+
+- **The rule** (`transcriber.has_speech`, for both engines): Silero, already inside faster-whisper, must be at
+  least 0.5 sure of speech for at least 0.12 s of the clip, in one stretch or several
+- **A gate, never an edit.** The clip then goes on whole or not at all, so it cannot cut a word's start
+- **An answer with no letter or digit in it is dropped**: "." was Whisper's commonest answer to noise
+- **Both are logged** ("no speech heard in a … clip"), so a dictation that goes missing can be traced
+
+**What it replaced.** whisper.cpp's gate opened for a single 32 ms frame at 0.2, chosen 2026-12-24 because 0.5
+rejected 12–26% of 0.3–0.8 s pieces of speech. The rule above does not do that on clips cut by the page's
+own detector, which carry 350 ms before the word and 800 ms after it. faster-whisper's own filter was one frame
+at 0.5.
+
+Measured 2026-12-26 on clips cut by `UtteranceDetector`: household noise from ESC-50, sentences from
+LibriSpeech, single words from Speech Commands. Share of clips let through:
+
+| Clips | One frame at 0.2 | One frame at 0.5 | 0.12 s at 0.5 |
+|---|---|---|---|
+| Room noise (engines, rain, knocks, typing…), 185 | 26.5% | 6.5% | 1.6% |
+| Body noise (coughs, sneezes, snores, breath, sips), 62 | 67.7% | 32.3% | 22.6% |
+| Sentences and phrases, clean, soft and noisy, 388 | 100% | 100% | 100% |
+| Single words, 216 | 99.1% | 99.1% | 98.6% |
+| Single words, very quiet, 55 | 96.4% | 96.4% | 92.7% |
+
+With whisper.cpp, 91 of the 247 noises typed something before and 17 do now, 15 of them body noises.
+
+- **Whisper's own confidence is no use here.** With `large-v3-turbo` the median average log probability was
+  −0.18 for words typed from noise and −0.25 for real short phrases, so it was slightly surer of the noise.
+  `no_speech_prob` was near zero for every noise
+- **No list of phrases to drop.** "Thank you." is also something people say
+- **Noise after speech is harmless**: 5 s of loud noise joined to 12 sentences added no words
+- **What still gets through**: a voiced cough or sneeze is a voice to Silero, and may be typed ("Cough.")
+- **Not measured**: a real microphone, whose noise suppression and auto gain the browser applies first
 
 ### Model load progress
 
@@ -199,7 +235,7 @@ day, `model.bin` took ~90 s to arrive).
   they have focus (chrome-devtools-mcp) both hear the user. Visibility still separates tabs of one window
 - **No interim text.** Words appear per utterance, after it ends
 - **Loudness, not a voice model, finds utterances.** Loud non-speech (music, a TV) starts utterances;
-  the host's VAD usually discards them, at the cost of a transcription each
+  the host's noise gate discards those without a voice in them. A TV's voice is a voice
 - **Not measured with a real microphone in this build** — the pipeline was verified end to end with a
   recorded clip through the real server and the page's RPC connection, and the capture path against fakes
 

@@ -100,6 +100,7 @@ Restricted to localhost connections (non-localhost participants get an error):
 | Git operations | Commit, stage/unstage/discard files, rename/delete/create/write files, reset hard, stage all |
 | Settings | Save config, reload engine config, reload app config |
 | Doc convert | Convert files |
+| Host's disk | Read an image outside the repository |
 
 `resolve_permission` is the entry that is not obviously mutating and is nevertheless the most powerful
 method in the inventory. `rewind_files` and `stop_task` are restricted for the ordinary reason: both
@@ -129,7 +130,8 @@ own than a rare log line.
 
 Read-only introspection is deliberately unrestricted. Watching a turn — its tool calls, its context
 usage, its health — is the entire point of collaboration; a participant who can see less than the host
-cannot review what the agent did.
+cannot review what the agent did. The one restricted read is `Repo.get_outside_image`: the others stop at
+the repository, and it reaches any image on the host's disk.
 ### Enforcement Mechanism
 - Service classes check caller identity via a shared collaboration reference
 - A per-message context identifier is set before each dispatch (inside the receive loop)

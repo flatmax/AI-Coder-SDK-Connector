@@ -240,6 +240,53 @@ class TestLocalhostAllowed:
 
 
 # ---------------------------------------------------------------------------
+# A read that is restricted
+# ---------------------------------------------------------------------------
+
+
+class TestOutsideImage:
+    """``get_outside_image`` reads the host's disk, not the repository.
+
+    The one read here that is gated: participants may browse the
+    repository, and nothing else on the machine.
+    """
+
+    @pytest.fixture
+    def picture(self, tmp_path: Path) -> Path:
+        path = tmp_path / "picture.png"
+        path.write_bytes(b"\x89PNG\r\n\x1a\n")
+        return path
+
+    def test_localhost_reads_it(self, repo: Repo, picture: Path) -> None:
+        repo._collab = _StubCollab(is_localhost=True)
+        assert "data_uri" in repo.get_outside_image(str(picture))
+
+    def test_participant_is_refused(
+        self, repo: Repo, picture: Path
+    ) -> None:
+        repo._collab = _StubCollab(is_localhost=False)
+        result = repo.get_outside_image(str(picture))
+        _assert_restricted(result)
+        assert "only the host" in result["reason"]
+
+    def test_participant_cannot_probe_for_files(
+        self, repo: Repo, tmp_path: Path
+    ) -> None:
+        """Refused before the disk is touched, so a missing file and a
+        present one answer alike."""
+        repo._collab = _StubCollab(is_localhost=False)
+        _assert_restricted(
+            repo.get_outside_image(str(tmp_path / "gone.png"))
+        )
+
+    def test_failed_caller_check_refuses(
+        self, repo: Repo, picture: Path
+    ) -> None:
+        repo._collab = _RaisingCollab()
+        _assert_restricted(repo.get_outside_image(str(picture)))
+
+
+# ---------------------------------------------------------------------------
 # Non-localhost caller — rejected
 # ---------------------------------------------------------------------------
 

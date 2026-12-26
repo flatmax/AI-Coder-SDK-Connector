@@ -1,7 +1,8 @@
 """The Whisper worker process: ``python -m aic_dc.whisper_worker '<settings>'``.
 
 Started by :class:`aic_dc.transcriber.Transcriber`, which explains why it is a
-separate process (the server's single-thread OpenMP cap). One JSON object per
+separate process (the server's ``MKL_NUM_THREADS=1``, which cuts CTranslate2 to
+one thread for its matrix maths). One JSON object per
 line in each direction:
 
 - out, while starting: ``{"event": "progress", "phase": "downloading", "done",
@@ -11,8 +12,8 @@ line in each direction:
   the model loads, or ``{"event": "error", "error"}`` if it cannot, then exit
 - in: ``{"id", "op": "transcribe", "audio": <b64 int16 PCM>, "language"}``
 - out: ``{"id", "text", "language", "seconds"}`` or ``{"id", "error"}``; with
-  ``"no_speech": true`` when whisper.cpp was not given the clip because the
-  voice detector heard no speech in it
+  ``"no_speech": true`` and no text when the voice detector heard no speech in
+  the clip, or Whisper answered with punctuation alone
 
 Requests are answered one at a time, in order. The worker exits when stdin
 closes — which is also what happens when the server dies, however it dies.

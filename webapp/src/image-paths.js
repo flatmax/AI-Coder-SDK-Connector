@@ -4,8 +4,8 @@
 // A file mention (file-mentions.js) is matched against the repository's file
 // list and navigates on click. An image path needs neither: the path names
 // itself, and whether the file can be read is the reader's question
-// (`loadToolImage` in chat-panel/tool-images.js). A path outside the
-// repository is still marked, so the hover can say why it shows nothing
+// (`loadToolImage` in chat-panel/tool-images.js). A path that turns out to be
+// unreadable is still marked, so the hover can say why it shows nothing
 // rather than the path silently doing nothing.
 //
 // **Matched on the text as drawn, not segment by segment.** An agent most

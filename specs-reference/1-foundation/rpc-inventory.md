@@ -71,6 +71,7 @@ File I/O:
 | `Repo.file_exists` | `path: str` | `bool` |
 | `Repo.is_binary_file` | `path: str` | `bool` |
 | `Repo.get_file_base64` | `path: str` | `{data_uri: str}` — full `data:{mime};base64,{content}` URI |
+| `Repo.get_outside_image` | `path: str` — absolute | `{data_uri: str}` as above, for PNG, JPEG, GIF or WebP content only. Localhost-only |
 | `Repo.delete_file` | `path: str` | `{status: str}` |
 
 Git staging:

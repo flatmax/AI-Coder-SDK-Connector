@@ -17,14 +17,29 @@ PyAV, and the server process never needs either.
 
 Why the model runs in a worker process
 ======================================
-``main.py`` pins ``OMP_NUM_THREADS`` (and the BLAS equivalents) to 1 before
-anything loads, because threaded OpenBLAS segfaulted inside KeyBERT.
-CTranslate2 is an OpenMP program and honours that cap whatever
-``cpu_threads`` it is given. Measured 2026-12-22 on an Intel Core Ultra X7
-358H, ``large-v3-turbo`` int8 on an 11 s clip: 11.3 s inside the capped
-environment with 8 threads and 11.9 s with 16, against 4.0 s with 8 threads
-once the cap was lifted. Lifting it for the whole server would undo the
-KeyBERT fix, so Whisper gets its own process
+``main.py`` pins the BLAS and OpenMP thread counts to 1 before anything
+loads, because threaded OpenBLAS segfaulted inside KeyBERT. The one of those
+that slows Whisper is ``MKL_NUM_THREADS``: CTranslate2 does its matrix maths
+in Intel MKL, which obeys that variable and ignores ``cpu_threads``.
+``OMP_NUM_THREADS=1`` alone does no harm — CTranslate2 sets its own OpenMP
+thread count from ``cpu_threads``.
+
+Measured 2026-12-24 on an Intel Core Ultra X7 358H (16 cores, no
+hyperthreading), quiet machine, ``large-v3-turbo`` int8, an 11 s clip, 8
+threads, three runs each after the model had loaded:
+
+=====================================  ===============
+Limits set                             Transcription
+=====================================  ===============
+none                                   3.4–4.98 s
+``OMP_NUM_THREADS=1`` only             4.56–4.89 s
+``MKL_NUM_THREADS=1`` only             13.2–15.3 s
+all five (what the server sets)        13.2–14.9 s
+=====================================  ===============
+
+An earlier explanation (2026-12-22) blamed ``OMP_NUM_THREADS``; it was the
+MKL limit, which that run also inherited. Lifting the limits for the whole
+server would undo the KeyBERT fix, so Whisper gets its own process
 (:mod:`aic_dc.whisper_worker`) started without those variables. The same
 boundary keeps the model's ~1.6 GB out of the server and a native crash in
 it out of the editor.
@@ -101,7 +116,18 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "beam_size": 5,
 }
 
+#: What counts as speech: this much sound, in seconds, that the voice detector
+#: is this sure of. Both matter. Until 2026-12-26 one 32 ms frame at 0.2 was
+#: enough, and noise reaches that often: a third of the household noises tried
+#: got through, and Whisper typed "Thank you." or worse for them. Whisper's own
+#: confidence cannot catch it: it is as sure of those as of real speech.
+#: The measurements are in ``specs5/5-webapp/speech.md`` § The noise gate.
+_SPEECH_THRESHOLD = 0.5
+_MIN_SPEECH_S = 0.12
+
 #: Variables main.py sets to 1 for the KeyBERT fix, removed for the worker.
+#: ``MKL_NUM_THREADS`` is the one that matters to CTranslate2 (see the module
+#: docstring); the rest go too, so the worker's environment is not a puzzle.
 _THREAD_CAPS = (
     "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS",
     "BLIS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
@@ -125,9 +151,10 @@ def _probe_faster_whisper() -> bool:
 def resolve_threads(requested: int) -> int:
     """The worker's thread count: the setting, else half the CPUs.
 
-    Half rather than all: measured above, 8 threads beat 16 on a 16-thread
-    part (4.0 s against 4.9 s) — the second half are hyperthreads and
-    efficiency cores — and the editor and the agent want the rest.
+    Half rather than all: on a Core Ultra X7 358H (16 cores, no
+    hyperthreading, a mix of performance and efficiency cores) 8 threads beat
+    16 (4.0 s against 4.9 s, 2026-12-22), and the editor and the agent want
+    the rest.
     """
     if requested and requested > 0:
         return int(requested)
@@ -510,6 +537,23 @@ def decode_pcm16(audio_b64: str) -> Any:
     return np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
 
 
+def has_speech(audio: Any) -> bool:
+    """Whether a clip holds enough speech to be worth transcribing.
+
+    A question, never an edit: the clip goes to Whisper as it is or not at all.
+    It is needed because Whisper answers noise with words, on either engine.
+    """
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    # With no padding and no silence bridged, what comes back is exactly the
+    # frames over the threshold, so adding them up is the time spent speaking.
+    spoken = get_speech_timestamps(audio, VadOptions(
+        threshold=_SPEECH_THRESHOLD, neg_threshold=_SPEECH_THRESHOLD,
+        min_silence_duration_ms=0, speech_pad_ms=0,
+    ))
+    return sum(s["end"] - s["start"] for s in spoken) >= _MIN_SPEECH_S * SAMPLE_RATE
+
+
 def run_transcription(
     model: Any, audio_b64: str, language: str | None, beam_size: int,
 ) -> dict[str, Any]:
@@ -525,6 +569,11 @@ def run_transcription(
     if not getattr(model, "is_multilingual", True):
         lang = None
     try:
+        if not has_speech(audio):
+            return {
+                "text": "", "language": lang, "no_speech": True,
+                "seconds": round(time.monotonic() - started, 3),
+            }
         segments, info = model.transcribe(
             audio,
             language=lang,
@@ -532,9 +581,8 @@ def run_transcription(
             # Each utterance stands alone; carrying text across them is how
             # Whisper ends up repeating a phrase forever.
             condition_on_previous_text=False,
-            # Drops an utterance that was only noise — which is where Whisper
-            # otherwise hallucinates "Thank you." faster-whisper also trims
-            # the silence the browser's detector left; whisper.cpp does not.
+            # Trims the silence the browser's detector left. whisper.cpp takes
+            # the clip whole. Clips of only noise were dropped above.
             vad_filter=True,
         )
         text = "".join(segment.text for segment in segments).strip()
@@ -545,6 +593,7 @@ def run_transcription(
         "language": getattr(info, "language", None),
         "seconds": round(time.monotonic() - started, 3),
     }
-    if getattr(info, "no_speech", False):
-        reply["no_speech"] = True
+    if not any(ch.isalnum() for ch in text):
+        # "." is Whisper's other answer to noise.
+        reply.update(text="", no_speech=True)
     return reply

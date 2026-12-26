@@ -247,6 +247,12 @@ def test_speech_config_defaults_and_bad_values():
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture
+def hears_speech(monkeypatch):
+    """The gate held open, for clips a few samples long."""
+    monkeypatch.setattr(tr, "has_speech", lambda audio: True)
+
+
 class FakeModel:
     def __init__(self, text=" hello world", multilingual=True):
         self.text = text
@@ -268,7 +274,7 @@ def test_whisper_language_drops_the_region(tag, code):
     assert tr.whisper_language(tag) == code
 
 
-def test_run_decodes_pcm_and_passes_options():
+def test_run_decodes_pcm_and_passes_options(hears_speech):
     np = pytest.importorskip("numpy")
     model = FakeModel()
     out = run_transcription(model, _pcm([0, 16384, -32768]), "en-AU", 5)
@@ -281,7 +287,7 @@ def test_run_decodes_pcm_and_passes_options():
     assert call["beam_size"] == 5
 
 
-def test_run_gives_an_english_only_model_no_language():
+def test_run_gives_an_english_only_model_no_language(hears_speech):
     pytest.importorskip("numpy")
     model = FakeModel(multilingual=False)
     run_transcription(model, _pcm([1, 2]), "de-DE", 5)
@@ -302,7 +308,26 @@ def test_run_malformed_base64_is_an_error():
     assert "could not be decoded" in out["error"]
 
 
-def test_run_model_failure_is_returned_not_raised():
+def test_run_never_gives_the_model_a_clip_without_speech(monkeypatch):
+    pytest.importorskip("numpy")
+    monkeypatch.setattr(tr, "has_speech", lambda audio: False)
+    model = FakeModel(text=" Thank you.")
+    out = run_transcription(model, _pcm([1, 2]), "en-AU", 5)
+    assert out["text"] == "" and out["no_speech"] is True
+    assert model.calls == []
+
+
+@pytest.mark.parametrize("answer, typed", [
+    (" .", ""), (" ...", ""), (" ♪", ""), (" 7.", "7."), (" 是。", "是。"),
+])
+def test_run_drops_an_answer_with_no_words_in_it(hears_speech, answer, typed):
+    pytest.importorskip("numpy")
+    out = run_transcription(FakeModel(text=answer), _pcm([1, 2]), None, 5)
+    assert out["text"] == typed
+    assert out.get("no_speech", False) is (typed == "")
+
+
+def test_run_model_failure_is_returned_not_raised(hears_speech):
     pytest.importorskip("numpy")
 
     class Broken(FakeModel):
@@ -412,14 +437,14 @@ _STUB_UTILS = textwrap.dedent('''
 ''')
 
 
-#: faster_whisper.vad: speech is any sample that is not zero.
+#: faster_whisper.vad: a second of speech if any sample is not zero.
 _STUB_VAD = textwrap.dedent('''
     class VadOptions:
         def __init__(self, **kwargs):
             pass
 
     def get_speech_timestamps(audio, options):
-        return [{"start": 0, "end": len(audio)}] if audio.any() else []
+        return [{"start": 0, "end": 16000}] if audio.any() else []
 ''')
 
 
@@ -462,7 +487,7 @@ async def test_worker_process_round_trip(stub_whisper):
         assert reply["text"] == "n=4 omp=6 blas=None"
         assert reply["language"] == "en"
         two = await asyncio.gather(*(
-            worker.request({"op": "transcribe", "audio": _pcm([0] * n)})
+            worker.request({"op": "transcribe", "audio": _pcm([1] * n)})
             for n in (5, 6)
         ))
         assert [r["text"].split()[0] for r in two] == ["n=5", "n=6"]
@@ -759,5 +784,22 @@ def test_the_real_voice_detector_refuses_noise():
     pytest.importorskip("onnxruntime")
     t = np.arange(32000, dtype=np.float32) / 16000
     hum = 0.3 * np.sin(2 * np.pi * 50 * t)
-    assert not wc.has_speech(np.zeros(32000, dtype=np.float32))
-    assert not wc.has_speech(hum.astype(np.float32))
+    assert not tr.has_speech(np.zeros(32000, dtype=np.float32))
+    assert not tr.has_speech(hum.astype(np.float32))
+
+
+@pytest.mark.parametrize("frames, sure, speech", [
+    ([], 0.9, False),
+    ([10], 0.99, False),  # one frame is a knock or a creak, however voice-like
+    ([10, 11, 12, 13], 0.6, True),
+    ([10, 20, 30, 40], 0.6, True),  # a word's loud parts need not touch
+    (range(10, 40), 0.4, False),
+])
+def test_speech_takes_more_than_a_moment(monkeypatch, frames, sure, speech):
+    """The real faster-whisper arithmetic, over a made-up detector."""
+    np = pytest.importorskip("numpy")
+    vad = pytest.importorskip("faster_whisper.vad")
+    probs = np.full(63, 0.05)
+    probs[list(frames)] = sure
+    monkeypatch.setattr(vad, "get_vad_model", lambda: lambda audio: probs)
+    assert tr.has_speech(np.zeros(32000, dtype=np.float32)) is speech

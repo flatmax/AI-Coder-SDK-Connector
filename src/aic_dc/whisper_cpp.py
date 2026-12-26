@@ -53,13 +53,6 @@ _GPU_LINE = re.compile(r"^ggml_vulkan: \d+ = (.+?)(?: \(| \|)", re.MULTILINE)
 #: How long the model may take to load before the attempt is given up.
 _START_TIMEOUT_S = 120.0
 
-#: How sure the voice detector must be that a clip holds speech. Lower than its
-#: usual 0.5, because losing a word costs more than transcribing a noise.
-#: Measured 2026-12-24 on 0.3–0.8 s pieces of speech: 0.5 rejected 12–26% of
-#: the clean ones, 0.2 rejected 2–5%, and 0.2 still refused all the hum,
-#: thumps, clicks and brown noise tried (8 of 40 white-noise clips got through).
-_SPEECH_THRESHOLD = 0.2
-
 
 def find_gpu() -> str | None:
     """The Vulkan GPU whisper.cpp would use, or None if it would use none.
@@ -108,18 +101,6 @@ def fetch_model(name: str, bar_class: type) -> str:
         # What the hub returns offline when only other models are cached.
         raise FileNotFoundError(f"{filename} is not downloaded and could not be fetched")
     return path
-
-
-def has_speech(audio: Any) -> bool:
-    """Whether a clip holds any speech at all.
-
-    A question, never an edit: the clip goes to Whisper whole or not at all, so
-    this cannot clip a word's start or cut a pause. It is needed because
-    whisper.cpp answers noise with words — 4 s of silence came back as "you".
-    """
-    from faster_whisper.vad import VadOptions, get_speech_timestamps
-
-    return bool(get_speech_timestamps(audio, VadOptions(threshold=_SPEECH_THRESHOLD)))
 
 
 class WhisperCppModel:
@@ -177,15 +158,12 @@ class WhisperCppModel:
     ) -> tuple[list[Any], Any]:
         """``(segments, info)`` for 16 kHz mono float samples.
 
-        ``vad_filter`` is :func:`has_speech`, which drops a clip or leaves it
-        alone; faster-whisper's also cuts the silences out. ``info.language``
-        is the language asked for: the server's short answer does not name the
-        one it detected.
+        ``vad_filter`` does nothing here: the clip is sent whole, where
+        faster-whisper cuts the silences out. ``info.language`` is the language
+        asked for: the server's short answer does not name the one it detected.
         """
         if condition_on_previous_text:
             raise ValueError("whisper-server starts every request afresh")
-        if vad_filter and not has_speech(audio):
-            return [], SimpleNamespace(language=language, no_speech=True)
         fields = {
             "language": language or ("auto" if self.is_multilingual else "en"),
             "beam_size": str(beam_size),
