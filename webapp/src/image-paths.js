@@ -1,5 +1,5 @@
 // Absolute image paths in rendered chat HTML, marked so the chat panel can
-// preview the picture while the path is hovered.
+// preview the picture while the path is hovered, and open it on click.
 //
 // A file mention (file-mentions.js) is matched against the repository's file
 // list and navigates on click. An image path needs neither: the path names
@@ -18,9 +18,10 @@
 // a run, so a path never joins text from two paragraphs, list items or cells.
 // A marked path loses its highlighting colours, and a path is not code.
 //
-// Paths in code are marked, unlike mentions. A mention is kept out of code
-// because clicking it navigates; this is a hover that changes nothing, and
-// copying is unaffected because the span adds no text.
+// Paths in code are marked, unlike mentions, because code is where an agent
+// most often names the pictures it wrote. Copying is unaffected: the span adds
+// no text, and a click that ends a text selection opens nothing
+// (`onMessagesClick` in chat-panel/input.js).
 //
 // Governing spec: specs5/5-webapp/chat.md § Image Paths.
 

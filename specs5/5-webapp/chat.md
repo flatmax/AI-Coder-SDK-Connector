@@ -335,15 +335,21 @@ the picture while it is hovered.
 
 - **What is marked.** An absolute POSIX path ending in `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` (the
   tool cards' thumbnail set; SVG has its own viewer), in a user prompt, a peer's message, or an agent's
-  text block. Marked with a dotted underline and a zoom cursor; not a link, and clicking it does nothing
-  new. `webapp/src/image-paths.js`. A *repo-relative* image path is not marked. It stays a file
-  mention, and since 2026-12-13 clicking it opens the image viewer ([image-viewer.md](image-viewer.md)).
-  An absolute path absorbs the mention its tail would have been, so that click is not available on it
+  text block. Marked with a dotted underline and a zoom cursor. `webapp/src/image-paths.js`. A
+  *repo-relative* image path is not marked. It stays a file mention, and since 2026-12-13 clicking it
+  opens the image viewer ([image-viewer.md](image-viewer.md)). An absolute path absorbs the mention its
+  tail would have been
+- **Clicking the path opens the image viewer** (2026-12-27, at the user's request), inside the
+  repository or out of it, as a repo-relative mention and a tool card's file chip already did. Until
+  then the zoom cursor promised a click that did nothing. A click that ends a text selection opens
+  nothing, so the path can still be dragged over and copied. The preview itself is not clickable: it
+  goes when the pointer leaves the path. Checked in Chrome the same day on a Vite dev server
+  with the RPC faked, chat panel and viewer only: a real click on a path in backticks opened the
+  picture, and a click with part of the path selected did not
 - **Not matched against the file list.** A mention needs the repository's list to know a string is a
   file. A full path names itself, and whether it can be read is the reader's question, so a path to a
   file that does not exist is marked too and its hover says so
-- **Marked in code, unlike mentions.** A mention stays out of code because clicking it navigates; this
-  is a hover that changes nothing, and an agent most often names the files it wrote in backticks or a
+- **Marked in code, unlike mentions.** An agent most often names the files it wrote in backticks or a
   fenced block. Copying is unaffected: the span adds no text
 - **Matched on the text as drawn.** highlight.js can cut a path into tokens. A lone path in an
   unlabelled or `text` fence is auto-detected as CSS, and `image` and `.jpg` arrive as spans of their
