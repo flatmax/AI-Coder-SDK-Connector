@@ -503,7 +503,7 @@ prompt for the user to send would be racing the agent's own recovery, and would 
 - Enter to send, Shift+Enter for newline
 - Image paste — base64 encoded, size and count limits enforced
 - Undo/redo workaround — native undo is broken in shadow DOM textareas when the framework re-renders set value programmatically; intercept Ctrl+Z and delegate via deprecated exec-command fallback
-- Draft persistence — the in-progress draft is written to `localStorage` on every input event and restored on reconnect / refresh. Cleared on send. Pending images are not persisted. See `specs-reference/5-webapp/chat.md` for the storage key
+- Draft persistence — the in-progress draft is written to `localStorage` on every input event and restored on reconnect / refresh. Cleared on send. Pending images are remembered too, on every change to the strip, but in IndexedDB: five images of 5 MiB do not fit in `localStorage`. That read is asynchronous, so anything the user pastes or sends before it answers wins over the remembered set. See `specs-reference/5-webapp/chat.md` for the storage keys
 ### Slash Commands
 - A leading `/` is not intercepted by the panel. Commands from `.claude/commands/`, skills, plugin commands and the CLI's own built-ins are the engine's and pass through untouched — including a mistyped one, which the CLI names better than the panel could
 - A routed command returns `{status: "routed", target}` synchronously; the panel opens the surface `target` names and renders the reply as a system note saying where it went. A denied one returns `{status: "unsupported"}` with the reason, rendered the same way. Neither reaches the model
