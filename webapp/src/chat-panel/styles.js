@@ -2360,6 +2360,8 @@ export const STYLES = css`
     justify-content: center;
     padding: 2rem;
     outline: none;
+    /* A zoomed picture runs past its own box and fills the backdrop. */
+    overflow: hidden;
   }
   .lightbox-content {
     display: flex;
@@ -2374,10 +2376,21 @@ export const STYLES = css`
     max-height: calc(100vh - 8rem);
     border-radius: 4px;
     box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6);
+    cursor: zoom-in;
+    user-select: none;
+  }
+  .lightbox-image.zoomed {
+    cursor: grab;
+  }
+  .lightbox-image.dragging {
+    cursor: grabbing;
   }
   .lightbox-actions {
     display: flex;
     gap: 0.75rem;
+    /* Above a zoomed picture, which would otherwise cover the buttons. */
+    position: relative;
+    z-index: 1;
   }
   .lightbox-button {
     padding: 0.5rem 1rem;
