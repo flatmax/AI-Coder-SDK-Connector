@@ -361,6 +361,11 @@ diff viewer shows it and git keeps it.
 on 2026-09-05 — and Claude's `acceptEdits` draws the same one. Three products agreeing on where the
 boundary sits is a stronger argument than any of them alone.
 
+> **Corrected 2026-12-28.** Claude's does not. Its CLI approves `rm`, `cp`, `sed` and four more inside
+> the working directory, and AIC⚡DC now asks about them itself
+> ([CC-25](../plan/decisions.md#cc-25)). The line here rests on AG-R-11 and never needed the third
+> product.
+
 **`bypassPermissions` is still absent, and that half of this decision has not moved.** It is the one
 posture that turns the gate off for execution too.
 

@@ -640,8 +640,12 @@ as such in the payload so the UI can label a fallback.
 
 The SDK emits `CanUseToolShadowedWarning` when a `PreToolUse` hook returns a `permissionDecision` that
 pre-empts `can_use_tool`. `"allow"` shadows it just as `"deny"` does, and `"defer"` stops the run and
-surfaces the call in `ResultMessage.deferred_tool_use`. AIC⚡DC's hooks return no decision at all;
+surfaces the call in `ResultMessage.deferred_tool_use`. AIC⚡DC's hooks return none of the three;
 treat the warning appearing in logs as a regression, and `deferred_tool_use` being non-null likewise.
+
+`"ask"` is the opposite: it forces a prompt, past the permission mode and past allow rules, and the
+SDK forwards its `permissionDecisionReason` as `ToolPermissionContext.decision_reason`. The `Bash`
+hook returns it in `acceptEdits` (`ask_for_file_commands` in `hooks.py`).
 
 ### `PermissionMode` has six values
 

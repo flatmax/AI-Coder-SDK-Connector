@@ -1,13 +1,14 @@
-"""Hooks — the three events AIC⚡DC subscribes to, all purely observational.
+"""Hooks — the three events AIC⚡DC subscribes to. All but one only watch.
 
 ``PostToolUse`` is the substantial one: what to do after the agent writes a
 file. ``PreCompact`` is a single broadcast, and it is here because it is the
 one fact about a session that the message stream cannot carry in time — see
-:func:`build_pre_compact_hook`. ``PreToolUse`` is narrower still: it fires on
-the two Antigravity tools and copies down their ``tool_use_id``, which is
+:func:`build_pre_compact_hook`. ``PreToolUse`` has two registrations. On the
+two Antigravity tools it copies down their ``tool_use_id``, which is
 the only fact in this file that exists *nowhere else* — an in-process MCP
 handler is called with its arguments and nothing about the call. See
-:func:`build_consultation_anchor_hook`.
+:func:`build_consultation_anchor_hook`. On ``Bash`` it is the one hook that
+answers: see :func:`ask_for_file_commands`.
 
 **``PostToolUse``.** Three things, all of them bookkeeping:
 
@@ -30,17 +31,22 @@ files moved. That is CC-18's answer — the mtime the cache already keeps
 per file turns out to be the attribution the tool input could not
 give.
 
-That third point is the invariant. **These hooks are observational.** They
-never return a ``permissionDecision``, ``decision``, ``continue: False``,
-or any other control field — an empty dict, always. The reason is
-specific and easy to trip over: a ``PreToolUse`` hook that returns a
-decision *shadows* ``can_use_tool``, so the CLI stops asking us and our
-permission dialog silently never appears again. A hook that returned
-"allow" to be helpful would ungate every gated tool in the session
-without a single error message. See ``specs5/plan/sdk-surface.md``.
+That third point is the invariant. **No hook here takes a dialog away.**
+They never return ``allow``, ``deny``, ``defer``, ``decision``,
+``continue: False``, or any other control field, with the one exception
+below. The reason is specific and easy to trip over: a ``PreToolUse`` hook
+that returns ``allow`` or ``deny`` *shadows* ``can_use_tool``, so the CLI
+stops asking us and our permission dialog silently never appears again. A
+hook that returned "allow" to be helpful would ungate every gated tool in
+the session without a single error message. See
+``specs5/plan/sdk-surface.md``.
 
-Since AG-28 there *is* a ``PreToolUse`` registration, which moves that
-invariant from theoretical to load-bearing. It is scoped to
+**The exception is ``ask`` (CC-25)**, which sends a call *to*
+``can_use_tool`` and so can only add a dialog.
+:func:`ask_for_file_commands` returns it for the shell commands the CLI's
+``acceptEdits`` mode would otherwise run without asking.
+
+The consultation registration (AG-28) is scoped to
 :data:`CONSULT_TOOL_MATCHER` precisely so the pair it could ungate is the
 pair a silent ungating would cost the most: ``generate_image`` writes to
 the repository and ``second_opinion`` bills a separate provider.
@@ -61,6 +67,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 from typing import Any
@@ -92,6 +99,49 @@ SHELL_TOOL_MATCHER = "Bash"
 CONSULT_TOOL_MATCHER = (
     "mcp__aic-dc-antigravity__second_opinion"
     "|mcp__aic-dc-antigravity__generate_image"
+)
+
+# The commands the CLI approves by itself in `acceptEdits`, from its own
+# documentation (code.claude.com/docs/en/permission-modes, 2026-12-28).
+# `can_use_tool` is never called for them, while the UI says commands ask.
+ACCEPT_EDITS_COMMANDS = ("mkdir", "touch", "rm", "rmdir", "mv", "cp", "sed")
+_FILE_COMMAND = re.compile(rf"\b(?:{'|'.join(ACCEPT_EDITS_COMMANDS)})\b")
+
+# `sed -n '1,40p' file` only prints, and it is how an agent usually reads
+# part of a file, so it is not asked about. Strict on purpose: numbers for
+# a script (sed's own `w` writes a file), plain names for files (a quote, a
+# glob or a dash could hide `-i`), and nothing after them but the end, the
+# next command, or errors thrown away.
+_SED_PRINT = re.compile(
+    r"""\bsed[ \t]+-n[ \t]+
+    (?: '(?:\d+(?:,(?:\d+|\$))?p;?)+' | "(?:\d+(?:,\d+)?p;?)+" | \d+(?:,\d+)?p )
+    (?:[ \t]+[\w./][\w./-]*)*
+    (?:[ \t]+2>/dev/null)?
+    [ \t]*(?=$|[|;)\n]|&(?!>))""",
+    re.VERBOSE,
+)
+
+# The CLI also approves a redirect into the working directory when the
+# command is one it reads as harmless, so `echo x > notes.txt` overwrote a
+# file with no dialog. These two find a `>` that opens a file.
+#
+# Shell text whose quoting can be read piece by piece. Reading stops at what
+# this cannot follow (a comment, a heredoc, `$(`, `${`, `$'`, a backtick, an
+# open quote), and from there on every `>` counts, quoted or not.
+_PLAIN_SHELL = re.compile(
+    r"""(?P<quoted> \\. | '[^']*' | "(?:\\.|[^"\\$`]|\$(?![({]))*" )
+      | (?P<bare> [^\\'"`\#$<]+ | \$(?!['({]) | <(?!<) )""",
+    re.VERBOSE | re.DOTALL,
+)
+_HARMLESS_REDIRECT = re.compile(
+    r"(?:(?:>>?|>&)[ \t]*/dev/null|>&(?:\d+|-))(?=$|[\s;|&)])"
+)
+
+# Shown in the dialog. The last clause is there because the dialog also
+# offers "always allow", and a rule does not outrank a hook's `ask`.
+FILE_COMMAND_REASON = (
+    "Accept edits covers the edit tools, not the shell. Commands that change "
+    "files still ask in this mode, even when a rule allows them."
 )
 
 # Where each of those tools keeps the path. NotebookEdit is the odd one out,
@@ -573,11 +623,10 @@ def build_consultation_anchor_hook(
 ) -> Callable[[Any, str | None, Any], Awaitable[dict[str, Any]]]:
     """The ``PreToolUse`` callback for the consultation tools: note the id.
 
-    **It decides nothing.** It returns ``{}`` on every path, like its
-    neighbours and for a sharper reason than theirs: this is the module's
-    only ``PreToolUse`` registration, and a ``PreToolUse`` hook that
-    returns a decision *shadows* ``can_use_tool``. One stray
-    ``permissionDecision`` here and the permission dialog stops appearing
+    **It decides nothing.** It returns ``{}`` on every path, for a sharper
+    reason than the ``PostToolUse`` hooks have: a ``PreToolUse`` hook that
+    returns ``allow`` or ``deny`` *shadows* ``can_use_tool``. One stray
+    ``allow`` here and the permission dialog stops appearing
     for these two tools — the pair that bill a separate account and write
     files. So it reads, it records, and it answers with nothing.
 
@@ -625,6 +674,71 @@ def build_consultation_anchor_hook(
     return pre_tool_use
 
 
+def _redirects_into_file(command: str) -> bool:
+    """Whether ``command`` has a ``>`` that is not quoted and not harmless.
+
+    Harmless is ``/dev/null`` or another descriptor, as in ``2>&1``.
+    """
+    text, end = "", 0
+    while match := _PLAIN_SHELL.match(command, end):
+        # A backslash and a newline join two lines. Any other quoted piece
+        # leaves a mark, so `>/dev/null'x'` is not taken for `/dev/null`.
+        text += match["bare"] or ("" if match[0] == "\\\n" else "_")
+        end = match.end()
+    return ">" in _HARMLESS_REDIRECT.sub(" ", text + command[end:])
+
+
+def _names_file_command(command: str) -> bool:
+    """Whether ``command`` names one of :data:`ACCEPT_EDITS_COMMANDS`.
+
+    A word search, not a parse, so it errs towards asking: ``grep rm x``
+    matches too. It looks a second time with quoting removed, because the
+    shell reads ``r''m`` and ``r\\m`` as ``rm``.
+    """
+    command = _SED_PRINT.sub(" ", command)
+    unquoted = re.sub(r"\\\n|['\"\\]", "", command)
+    return any(_FILE_COMMAND.search(text) for text in (command, unquoted))
+
+
+async def ask_for_file_commands(
+    input_data: Any,
+    tool_use_id: str | None,
+    context: Any,
+) -> dict[str, Any]:
+    """The ``PreToolUse`` callback for ``Bash``: ask where the CLI would not.
+
+    In ``acceptEdits`` the CLI approves :data:`ACCEPT_EDITS_COMMANDS` and
+    some redirects inside the working directory itself, so ``rm -rf data``
+    ran with no dialog while the mode's description said commands still ask
+    (issue 22, CC-25). ``ask`` sends the call to ``can_use_tool``.
+
+    Not every ``Bash`` call is asked about. A hook's ``ask`` forces a prompt
+    past the user's allow rules and past the CLI's read-only commands, so
+    ``ls`` and an always-allowed ``npm test`` would each open a dialog.
+    What is left here is what the CLI asks about anyway, or only reads.
+
+    A payload it cannot read is asked about: an exception here would let the
+    command run. A payload with no mode counts as ``acceptEdits``, because
+    the SDK types the field as optional.
+    """
+    try:
+        data = input_data or {}
+        if data.get("permission_mode") not in (None, "acceptEdits"):
+            return {}
+        command = data["tool_input"]["command"]
+        if not (_names_file_command(command) or _redirects_into_file(command)):
+            return {}
+    except Exception as exc:  # noqa: BLE001 - fail towards the dialog
+        logger.warning("Could not read a shell command; asking about it: %s", exc)
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "ask",
+            "permissionDecisionReason": FILE_COMMAND_REASON,
+        }
+    }
+
+
 def build_hook_matchers(
     reindexer: Reindexer,
     broadcast: Callable[[Event], Awaitable[None]] | None = None,
@@ -632,20 +746,20 @@ def build_hook_matchers(
 ) -> dict[str, list[Any]]:
     """The ``hooks=`` mapping for ``ClaudeAgentOptions``.
 
-    Three events, and all of them only watch. Every other hook event AIC⚡DC
-    could subscribe to is either already covered by the message pump (which
-    sees the same facts in the stream, in time to be useful) or is a
-    permission decision we must not make here.
+    Three events, and all but :func:`ask_for_file_commands` only watch.
+    Every other hook event AIC⚡DC could subscribe to is either already
+    covered by the message pump (which sees the same facts in the stream, in
+    time to be useful) or is a permission decision we must not make here.
 
     ``PreCompact`` registers without a ``matcher``: the field filters on a
     tool name and this event has none, so a matcher string here would be a
     pattern tested against nothing.
 
-    ``PreToolUse`` registers *only* when a consultant bridge is passed, and
-    only against :data:`CONSULT_TOOL_MATCHER`. The narrowness is the point:
-    this event is the one that can shadow ``can_use_tool``, so the fewer
-    tools reach it the smaller the blast radius of a future edit that
-    forgets the rule. Sessions without Antigravity register none at all.
+    ``PreToolUse`` registers on ``Bash`` always, and on
+    :data:`CONSULT_TOOL_MATCHER` only when a consultant bridge is passed.
+    The narrowness is the point: this event is the one that can shadow
+    ``can_use_tool``, so the fewer tools reach it the smaller the blast
+    radius of a future edit that forgets the rule.
     """
     from claude_agent_sdk import HookMatcher
 
@@ -664,12 +778,15 @@ def build_hook_matchers(
             ),
         ],
         "PreCompact": [HookMatcher(hooks=[build_pre_compact_hook(broadcast)])],
+        "PreToolUse": [
+            HookMatcher(matcher=SHELL_TOOL_MATCHER, hooks=[ask_for_file_commands]),
+        ],
     }
     if consultant_bridge is not None:
-        matchers["PreToolUse"] = [
+        matchers["PreToolUse"].append(
             HookMatcher(
                 matcher=CONSULT_TOOL_MATCHER,
                 hooks=[build_consultation_anchor_hook(consultant_bridge)],
-            ),
-        ]
+            )
+        )
     return matchers

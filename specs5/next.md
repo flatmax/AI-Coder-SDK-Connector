@@ -631,7 +631,7 @@ maps to a real field, so a key cannot again be serialised out of nothing.
 ## C. Found while working — correctness and honesty
 
 **Every item in this section was closed** as of 2026-08-28 — built, fixed, or decided — **and § C12
-reopened and closed it again inside one day on 2026-09-11, as § C13 did on 2026-09-23 and § C14 on 2026-10-14.** **§ C15 reopened it on 2026-12-13 and is open, as is § C16 from the same day.** The closed entries stay because each one holds the reasoning for a change,
+reopened and closed it again inside one day on 2026-09-11, as § C13 did on 2026-09-23 and § C14 on 2026-10-14.** **§ C15 reopened it on 2026-12-13 and is open, as is § C16 from the same day, and § C18 from 2026-12-28.** The closed entries stay because each one holds the reasoning for a change,
 and because two of them are the record of an item being blocked by its own framing rather than by any
 work: § C3 on a per-tool table that did not need to exist, § C4 on a three-way display choice the app had
 already made.
@@ -1137,6 +1137,30 @@ pictures a `Read` or a screenshot answered with on the card's summary.*
   `image_refs` nor announces `toolResultImages`, and whether its transcript keeps a read picture's
   bytes has not been checked
 
+**C17 — "Accept edits" said commands still ask, and seven of them did not.** ✅ *Built 2026-12-28.* A
+`PreToolUse` hook now asks about them; the reasoning is [CC-25](plan/decisions.md#cc-25). Reported as
+[issue 22](https://github.com/flatmax/AI-Coder-SDK-Connector/issues/22). Checked against a real CLI in
+§ D6, which found § C19.
+
+**C18 — "Don't ask" is described wrongly.** *Open. Found 2026-12-28 while reading C17.* The selector
+(`permission-mode.js`) says *"Unrecognised calls still ask"*. The SDK says they are denied. The mode
+table in [`3-engine/permissions.md`](3-engine/permissions.md#permission-mode) says only that
+interaction-required tools are.
+
+**C19 — "Accept edits" let a redirect overwrite a file unasked.** ✅ *Found by § D6 and closed 2026-12-28.*
+The CLI treats `echo`, `cat` and `ls` as read-only and approves the redirect's target when it is inside the
+working directory. Seen on the bundled CLI, in this mode, before the fix:
+
+- **No dialog, file changed:** `echo x > notes.txt`, `echo x >> notes.txt`, `cat draft.txt > notes.txt`,
+  `ls 2>/dev/null > notes.txt`
+- **Dialog:** the same into `../`, `.git/` or `.claude/`; `: > f`, `&> f`, a heredoc into `cat > f`,
+  `| tee f`, `truncate`
+
+The hook now asks about any unquoted `>` that opens a file
+([CC-25](plan/decisions.md#cc-25)). Rerun on the real CLI, all of the first group open one dialog, and
+`ls 2>/dev/null`, `ls 2>&1 | head` and `grep '>' f` open none. Compared with bash on random commands, the
+hook would have asked about all 30,392 that created a file.
+
 ---
 
 ## D. Verification debt
@@ -1147,7 +1171,7 @@ numbers have met a live CLI and lost — the argument for this section is
 [`0-overview/implementation-guide.md`](0-overview/implementation-guide.md) § *Verifying UI Work Against
 a Running Engine*.
 
-**This section was empty from 2026-09-09 until D5 opened on 2026-10-14.** All four earlier items closed — D2 and D3 on 2026-09-08, D1 and D4 on
+**This section was empty from 2026-09-09 until D5 opened on 2026-10-14; D6 opened and closed on 2026-12-28.** All four earlier items closed — D2 and D3 on 2026-09-08, D1 and D4 on
 2026-09-09 — and the entries stay below with what each one found, because **the record of what a
 verification cost and what it turned up is the only durable part of it**. The section itself stays too: it
 is not a list that got finished, it is where the next unwatched claim goes. Two harnesses now sit under it
@@ -1307,6 +1331,25 @@ in-process tool with no client-side deadline (the design rests on it, and `agy` 
 not); whether `streamComplete.response` is the reply text the caller should see when the turn ends on tool
 use; and, in collab mode, that `_peer_turn`'s `connect_engine()` reads the *current* RPC caller, which
 could be a remote participant. The last one is a known edge left open.
+
+**D6 — The Accept edits hook against a real CLI.** ✅ *Opened and closed 2026-12-28.* The issue's script ran
+unchanged on the CLI bundled with SDK 0.2.202, with its scripted model, inside `bwrap` with no network and
+only a scratch folder writable. In Accept edits, with every dialog denied:
+
+| Command | Before | With the hook |
+|---|---|---|
+| `rm -rf data`, `rm notes.txt draft.txt`, `cp`, `sed -i` | ran, no dialog | one dialog each, nothing changed |
+| `find data -delete`, `mv` | one dialog | one dialog |
+
+- An allowed `rm` runs after its one dialog.
+- "Always allow" on `rm` silences it in Ask and not in Accept edits. The same rule on `truncate`, which
+  the hook ignores, silences both.
+- The dialog payload carries the hook's reason. `ls` and `sed -n '1,40p' file` do not ask.
+- **It turned up § C19.** `mv` asked before the fix too, although the CLI's documentation lists it as
+  approved.
+
+**A second copy of the service needs its own home folder.** On start-up it removes records of instances
+whose process it cannot see, and inside a sandbox that is every real one.
 
 ---
 

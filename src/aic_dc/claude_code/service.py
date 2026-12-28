@@ -845,10 +845,10 @@ class ClaudeCodeService:
                 "repo-wide questions less well."
             )
         # Before the hooks, which is the reverse of the order this ran in
-        # until AG-28. The `PreToolUse` matcher exists only to read the id
+        # until AG-28. One `PreToolUse` matcher exists only to read the id
         # off a consultation tool call, so a session with no consultant
-        # should not register that event at all — and whether there is one
-        # is only known after this line. Its own failure is already
+        # should not register it at all — and whether there is one is
+        # only known after this line. Its own failure is already
         # contained: `_add_consultant` never raises, it degrades.
         mcp_servers = self._add_consultant(mcp_servers)
         mcp_servers = self._add_peer_tools(mcp_servers)
@@ -869,15 +869,17 @@ class ClaudeCodeService:
         except Exception as exc:
             logger.warning(
                 "Hooks unavailable: the file tree and the indexes will not "
-                "follow the agent's writes, and a compaction pause will go "
-                "unannounced: %s",
+                "follow the agent's writes, a compaction pause will go "
+                "unannounced, and Accept edits will not ask about rm, cp, "
+                "sed and the like: %s",
                 exc,
             )
             hooks = None
             self._degradations.append(
-                "The post-write re-index hook did not start, so the file tree "
-                "and the symbol map will not follow the agent's writes — "
-                "refresh them by hand after it edits files."
+                "The hooks did not start, so the file tree and the symbol map "
+                "will not follow the agent's writes — refresh them by hand "
+                "after it edits files. In Accept edits, commands such as rm, "
+                "cp and sed will run without asking."
             )
         return hooks, mcp_servers
 

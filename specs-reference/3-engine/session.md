@@ -461,7 +461,7 @@ Assembled from the result message plus pump-local accounting:
 | `permission_prompts` | integer | Always | Pump-counted; feeds the click-through metric |
 | `files_modified` | list[string] | Always | Union of tool-result paths; may be empty |
 | `permission_denials` | list[object] \| null | When denials occurred | SDK passthrough |
-| `deferred_tool_use` | object \| null | A `PreToolUse` hook returned `defer` | Should never occur — AIC⚡DC hooks are observational |
+| `deferred_tool_use` | object \| null | A `PreToolUse` hook returned `defer` | Should never occur — no AIC⚡DC hook returns it |
 | `api_error_status` | integer \| null | On API failure | HTTP status, e.g. 429, 500, 529 |
 | `errors` | list[string] \| null | On error | |
 | `cancelled` | bool | On interrupt | Derived from `terminal_reason` |

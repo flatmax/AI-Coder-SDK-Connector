@@ -1440,8 +1440,8 @@ class TurnTranslator:
                 result[name] = _plain(value)
         if result.get("deferred_tool_use"):
             # Only a PreToolUse hook returning "defer" produces this, and
-            # AIC-DC's hooks are strictly observational, so it means a hook
-            # started making decisions.
+            # none of AIC-DC's does, so it means a hook started making
+            # decisions that are not its to make.
             logger.warning(
                 "Result carries deferred_tool_use; a hook returned a permission "
                 "decision, which shadows can_use_tool"

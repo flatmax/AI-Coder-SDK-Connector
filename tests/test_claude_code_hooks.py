@@ -6,7 +6,9 @@ that fail silently:
 - **It never decides anything.** A ``PostToolUse`` hook that returns a
   ``permissionDecision`` shadows ``can_use_tool``, and the permission
   dialog then never appears again for the rest of the session — with no
-  error anywhere. The empty return is the invariant.
+  error anywhere. The empty return is the invariant. The ``Bash``
+  ``PreToolUse`` hook is the exception (CC-25): it may answer ``ask``,
+  which adds a dialog, and nothing else.
 - **It never raises.** An exception in a hook is reported to the agent as
   a failure of a tool call that actually succeeded, so it retries a write
   that already landed.
@@ -29,16 +31,19 @@ import asyncio
 import logging
 import os
 import threading
+import time
 
 import pytest
 
 from aic_dc.claude_code.hooks import (
+    ACCEPT_EDITS_COMMANDS,
     CONSULT_TOOL_MATCHER,
     DEBOUNCE_SECONDS,
     PATH_KEYS,
     SHELL_TOOL_MATCHER,
     WRITE_TOOL_MATCHER,
     Reindexer,
+    ask_for_file_commands,
     build_consultation_anchor_hook,
     build_hook_matchers,
     build_post_shell_hook,
@@ -169,10 +174,9 @@ class TestItDecidesNothing:
         assert "Bash" not in WRITE_TOOL_MATCHER
         assert SHELL_TOOL_MATCHER == "Bash"
 
-    def test_the_matcher_mapping_subscribes_to_two_events(self, reindexer):
-        """Two without a consultant bridge; the third is conditional."""
+    def test_the_matcher_mapping_subscribes_to_three_events(self, reindexer):
         matchers = build_hook_matchers(reindexer)
-        assert sorted(matchers) == ["PostToolUse", "PreCompact"]
+        assert sorted(matchers) == ["PostToolUse", "PreCompact", "PreToolUse"]
         assert matchers["PostToolUse"][0].matcher == WRITE_TOOL_MATCHER
         assert len(matchers["PostToolUse"][0].hooks) == 1
 
@@ -192,14 +196,216 @@ class TestItDecidesNothing:
         assert matcher.matcher is None
         assert len(matcher.hooks) == 1
 
-    def test_pretooluse_is_not_subscribed_without_a_consultant(self, reindexer):
-        """The shadowing hazard is specifically PreToolUse's, so a session
-        with no Antigravity subscribes to it not at all."""
-        assert "PreToolUse" not in build_hook_matchers(reindexer)
+    def test_pretooluse_watches_only_the_shell_without_a_consultant(self, reindexer):
+        """The shadowing hazard is specifically PreToolUse's, so as few
+        tools as possible reach it."""
+        (matcher,) = build_hook_matchers(reindexer)["PreToolUse"]
+        assert matcher.matcher == SHELL_TOOL_MATCHER
+        assert matcher.hooks == [ask_for_file_commands]
+
+
+class TestAcceptEditsStillAsksAboutTheShell:
+    """CC-25 — the CLI runs these unasked in `acceptEdits`; we ask."""
+
+    @staticmethod
+    async def decision(command, mode="acceptEdits"):
+        answer = await ask_for_file_commands(
+            {
+                "permission_mode": mode,
+                "tool_name": "Bash",
+                "tool_input": {"command": command},
+                "tool_use_id": "toolu_01",
+            },
+            "toolu_01",
+            {"signal": None},
+        )
+        if answer == {}:
+            return None
+        output = answer["hookSpecificOutput"]
+        assert output["hookEventName"] == "PreToolUse"
+        assert output["permissionDecisionReason"]
+        return output["permissionDecision"]
+
+    def test_the_list_is_the_documented_one(self):
+        """The seven at code.claude.com/docs/en/permission-modes."""
+        assert set(ACCEPT_EDITS_COMMANDS) == {
+            "mkdir", "touch", "rm", "rmdir", "mv", "cp", "sed",
+        }
+
+    @pytest.mark.parametrize("name", ACCEPT_EDITS_COMMANDS)
+    async def test_each_command_is_asked_about(self, name):
+        assert await self.decision(f"{name} data") == "ask"
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "rm -rf data",
+            "LANG=C timeout 5 rm -rf data",
+            "npm test && rm -rf data",
+            "ls\nrm -rf data",
+            "/bin/rm -rf data",
+            # The shell removes quoting before it looks for the command.
+            "\\rm -rf data",
+            "r''m -rf data",
+            'r"m" -rf data',
+            "r\\m -rf data",
+            "r\\\nm -rf data",
+        ],
+    )
+    async def test_it_is_found_wherever_it_is_in_the_line(self, command):
+        assert await self.decision(command) == "ask"
+
+    @pytest.mark.parametrize(
+        "command", ["ls -la", "npm test", "git status", "find data -delete", "farm it"]
+    )
+    async def test_other_commands_are_left_to_the_cli(self, command):
+        """An `ask` outranks allow rules and the CLI's read-only commands,
+        so asking here would prompt for `ls`. `find -delete` does open a
+        dialog, by the CLI's own decision."""
+        assert await self.decision(command) is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "sed -n '1,40p' src/a.py",
+            "sed -n '1,40p;60,$p' src/a.py",
+            'sed -n "1,40p" src/a.py',
+            "sed -n 12p a.py b-c.py",
+            "grep -n x a.py | sed -n 1,40p",
+            "sed -n 1,40p a.py 2>/dev/null; ls",
+        ],
+    )
+    async def test_printing_lines_with_sed_is_not_asked_about(self, command):
+        """It changes nothing, and it is how an agent reads part of a file."""
+        assert await self.decision(command) is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "sed -i s/a/b/ a.py",
+            "sed -n -i 1,40p a.py",
+            "sed -n 1,40p -i a.py",
+            "sed -n 1,40p a.py -i",
+            "sed -n 1,40p a.py '-i'",
+            "sed -n 1,40p 'a;b' -i",
+            "sed -n 1,40p a.py \\\n -i",
+            "sed -n 1,40p *",
+            "sed -n '1,40w b.py' a.py",
+            'sed -n "$p" a.py',
+            "sed -n 1,40p a.py > b.py",
+            "sed -n 1,40p a.py &> b.py",
+            "sed -n 1,40p a.py; rm a.py",
+        ],
+    )
+    async def test_a_sed_that_could_write_is(self, command):
+        assert await self.decision(command) == "ask"
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "echo x > notes.txt",
+            "echo x>notes.txt",
+            "echo x >> notes.txt",
+            "echo x >| notes.txt",
+            "echo x &> notes.txt",
+            "echo x >& notes.txt",
+            "> notes.txt",
+            "cat a.txt > notes.txt",
+            "ls 2>/dev/null > notes.txt",
+            "ls > notes.txt 2>&1",
+            "ls 2> errors.txt",
+            "npm test > out.log",
+            "echo x > 'my notes.txt'",
+            "ls\necho x > notes.txt",
+            "echo x \\\n > notes.txt",
+            # Not `/dev/null`, and not a descriptor.
+            "echo x > /dev/null.txt",
+            "echo x > /dev/null'x'",
+            "echo x > /dev/null\\\nx",
+            "echo x >&1x",
+            # The quotes close before the redirect.
+            "echo 'a' > notes.txt 'b'",
+            "echo \"it's\" > notes.txt 'b'",
+            "echo \\' > notes.txt \\'",
+            'echo "\\"" > notes.txt "b"',
+            # Quoting this does not follow, where a slip would hide one.
+            "echo $'\\'' > notes.txt 'b'",
+            "echo $$'\\' > notes.txt 'b'",
+            "ls # it's\necho x > notes.txt # '",
+            "cat <<A\nit's\nA\necho x > notes.txt 'b'",
+            'echo "$(echo x > notes.txt)"',
+            'echo "`echo x > notes.txt`"',
+            "echo \"${x:-\"'\"}\" > notes.txt '",
+            "echo 'open > notes.txt",
+        ],
+    )
+    async def test_a_redirect_into_a_file_is_asked_about(self, command):
+        """The CLI ran `echo x > notes.txt` unasked (next.md § C19)."""
+        assert await self.decision(command) == "ask"
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "ls 2>/dev/null",
+            "ls > /dev/null 2>&1",
+            "ls >/dev/null; pwd",
+            "(ls 2>/dev/null)",
+            "ls &>/dev/null",
+            "ls 2>&1 | head",
+            "echo x >&2",
+            "ls 2>&-",
+            "ls \\\n  2>/dev/null",
+            "wc -l < notes.txt",
+            "grep '>' notes.txt",
+            'grep "a -> b" notes.txt',
+            "grep -E '\\bfoo\\b.*=>' notes.txt",
+            "grep \\> notes.txt",
+            "git log --format='%an <%ae>' -n 5",
+            'git log --format="$fmt <%ae>" 2>/dev/null',
+            "awk '$1 > 3' notes.txt",
+            "echo $(git rev-parse HEAD 2>/dev/null)",
+        ],
+    )
+    async def test_a_redirect_that_opens_no_file_is_not(self, command):
+        assert await self.decision(command) is None
+
+    async def test_a_long_command_is_read_quickly(self):
+        """The hook runs on the event loop, before every shell command."""
+        started = time.perf_counter()
+        for piece in ("a 'b' ", '"', "\\x", "$", "> /dev/null ", "sed -n 1p a "):
+            await self.decision(piece * 20_000)
+        assert time.perf_counter() - started < 5
+
+    @pytest.mark.parametrize(
+        "mode", ["default", "plan", "bypassPermissions", "dontAsk", "auto"]
+    )
+    async def test_the_other_modes_are_not_touched(self, mode):
+        assert await self.decision("rm -rf data", mode=mode) is None
+        assert await self.decision("echo x > notes.txt", mode=mode) is None
+
+    async def test_an_unnamed_mode_is_asked_about(self):
+        """The SDK types `permission_mode` as optional."""
+        assert await self.decision("rm -rf data", mode=None) == "ask"
+        assert await self.decision("ls", mode=None) is None
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            None,
+            {},
+            {"permission_mode": "acceptEdits"},
+            {"permission_mode": "acceptEdits", "tool_input": None},
+            {"permission_mode": "acceptEdits", "tool_input": {"command": 7}},
+        ],
+    )
+    async def test_an_unreadable_call_is_asked_about(self, payload):
+        """Raising would let the command run."""
+        answer = await ask_for_file_commands(payload, None, None)
+        assert answer["hookSpecificOutput"]["permissionDecision"] == "ask"
 
 
 class TestTheConsultationAnchorHook:
-    """AG-28 — the one `PreToolUse` registration, and the rules on it.
+    """AG-28 — the consultation tools' registration, and the rules on it.
 
     It exists to copy down a `tool_use_id` that is visible nowhere else:
     an in-process MCP handler is called with its arguments and no context
@@ -217,8 +423,10 @@ class TestTheConsultationAnchorHook:
     def test_it_registers_only_when_a_bridge_is_passed(self, reindexer):
         bridge = self.Recorder()
         matchers = build_hook_matchers(reindexer, consultant_bridge=lambda: bridge)
-        assert sorted(matchers) == ["PostToolUse", "PreCompact", "PreToolUse"]
-        assert matchers["PreToolUse"][0].matcher == CONSULT_TOOL_MATCHER
+        assert [m.matcher for m in matchers["PreToolUse"]] == [
+            SHELL_TOOL_MATCHER,
+            CONSULT_TOOL_MATCHER,
+        ]
 
     def test_the_matcher_names_only_the_two_antigravity_tools(self):
         """Narrow on purpose: this is the event that can ungate a tool,
