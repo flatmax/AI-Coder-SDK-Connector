@@ -92,13 +92,13 @@ import { isEmptyTurn } from './blocks.js';
 import { renderHealthBanner } from './health-banner.js';
 import { renderLedRow } from './led-row.js';
 import {
-  onLightboxDoubleClick,
-  onLightboxPointerDown,
-  onLightboxPointerEnd,
-  onLightboxPointerMove,
-  onLightboxWheel,
-  resetLightboxZoom,
-} from './lightbox-zoom.js';
+  onZoomDoubleClick,
+  onZoomPointerDown,
+  onZoomPointerEnd,
+  onZoomPointerMove,
+  onZoomWheel,
+  resetZoom,
+} from '../image-zoom.js';
 import {
   peerBodyOf,
   peerComposerPlaceholder,
@@ -495,7 +495,7 @@ export function renderLightbox(panel) {
   // component — simple enough that the extra
   // file would be overkill. Focus the backdrop so
   // Escape works without the user having to click
-  // first. The mouse zoom is lightbox-zoom.js.
+  // first. The mouse zoom is image-zoom.js.
   return html`
     <div
       class="lightbox-backdrop"
@@ -508,7 +508,7 @@ export function renderLightbox(panel) {
         if (e.target === e.currentTarget) closeLightbox(panel);
       }}
       @keydown=${(e) => onLightboxKeyDown(panel, e)}
-      @wheel=${onLightboxWheel}
+      @wheel=${onZoomWheel}
       aria-modal="true"
       role="dialog"
     >
@@ -518,12 +518,12 @@ export function renderLightbox(panel) {
           src=${panel._lightboxImage}
           alt=""
           draggable="false"
-          @load=${(e) => resetLightboxZoom(e.currentTarget)}
-          @dblclick=${onLightboxDoubleClick}
-          @pointerdown=${onLightboxPointerDown}
-          @pointermove=${onLightboxPointerMove}
-          @pointerup=${onLightboxPointerEnd}
-          @pointercancel=${onLightboxPointerEnd}
+          @load=${(e) => resetZoom(e.currentTarget)}
+          @dblclick=${onZoomDoubleClick}
+          @pointerdown=${onZoomPointerDown}
+          @pointermove=${onZoomPointerMove}
+          @pointerup=${onZoomPointerEnd}
+          @pointercancel=${onZoomPointerEnd}
         />
         <div class="lightbox-actions">
           <button

@@ -563,7 +563,8 @@ never a dismiss (see [permission-dialog.md](permission-dialog.md)).
 - Base64 data URI encoding
 - Thumbnail previews with remove button below textarea
 - Lightbox overlay on click (full-size view, Escape to close)
-- **The lightbox zooms with the mouse** (2026-12-28, `chat-panel/lightbox-zoom.js`). It opens fitted:
+- **The lightbox zooms with the mouse** (2026-12-28, `image-zoom.js`, shared with the
+  [image viewer](image-viewer.md#display)). It opens fitted:
   - **Wheel** zooms about the cursor, at the SVG viewer's rate, from fitted to eight times actual size. Ctrl
     with the wheel and a trackpad pinch do the same, and are kept from zooming the whole app
   - **Drag** moves a zoomed picture. It always covers the rectangle it filled when fitted, so it cannot be

@@ -54,20 +54,28 @@ instead (2026-12-26), which reads images only and refuses collaboration particip
 
 - **Fitted by default, never enlarged.** The picture shrinks to fit the pane and keeps its aspect ratio.
   A picture smaller than the pane is drawn at its own size
-- **Actual size on request.** Clicking the picture, or the corner button (`1:1` / `Fit`), switches
-  between fitted and actual size. At actual size a picture larger than the pane scrolls, and nothing
-  is clipped at the top or left. Opening a different image goes back to fitted. Reopening the same one
-  keeps the choice
+- **It zooms with the mouse as the chat's lightbox does** (2026-12-28). Both use `image-zoom.js`, and the
+  gestures and their limits are described once, in [chat.md § Images](chat.md#images): the wheel zooms
+  about the cursor, a drag moves the picture, a double-click switches between actual size and fitted
+- **The corner button** says `1:1` while the picture is fitted and `Fit` while it is zoomed at all. `1:1`
+  does nothing to a picture that is already at actual size when fitted
+- **A single click does nothing.** It used to switch to actual size, which then scrolled. A click ends
+  every drag, so it cannot also be a gesture
+- **Opening a different image goes back to fitted.** Reopening the same one keeps the zoom, and so does a
+  file rewritten on disk at the same pixel size, so a regenerated picture can be compared at the same spot
+- **A zoomed picture stays on the same part when the pane is resized**, as it is when the chat dialog's
+  edge is dragged
 - **A checkerboard behind the picture**, so transparent areas look transparent rather than taking the
-  page colour
+  page colour. Its squares stay the same size on screen at any zoom
 - **A floating label** like the SVG viewer's panes: the repo-relative path, and the natural size
   (`1600 × 1100`) once the browser has decoded it
 - **Empty state:** the same AIC⚡DC watermark as the other viewers
 
 Checked in a real browser on 2026-12-13, on a Vite dev server with the RPC faked: a 1600×1100 PNG
-fitted to 780×536 in a 900×600 pane, scrolled at 1:1 (content 1648×1164), a 200×140 picture stayed at
-200×140, and a failed open toasted with the previous picture still up. The full shell, with a real
-backend and a click in the file tree, has not been driven yet.
+fitted to 780×536 in a 900×600 pane, a 200×140 picture stayed at 200×140, and a failed open toasted with
+the previous picture still up. The zoom was checked the same way on 2026-12-28, in headless Chrome with
+real wheel and mouse input: every gesture above, the resize, and eight times actual size. The full shell,
+with a real backend and a click in the file tree, has not been driven yet, and nor has Firefox or touch.
 
 ## Viewer Contract
 
@@ -78,8 +86,8 @@ The same methods the shell calls on the other two viewers, so it needs no specia
 
 ## Persistence
 
-No viewport is saved while this viewer is showing. A picture opens fitted and has nothing like a scroll
-position worth restoring. The diff branch of `saveViewportState` would otherwise record the hidden diff
+No viewport is saved while this viewer is showing, so a reload opens the picture fitted and its zoom is
+lost. The diff branch of `saveViewportState` would otherwise record the hidden diff
 viewer's file under the image's turn. The last-open path is still saved on `navigate-file` like any
 other, so a reload reopens the image. See [shell.md § File and Viewport
 Persistence](shell.md#file-and-viewport-persistence).
@@ -90,7 +98,6 @@ Persistence](shell.md#file-and-viewport-persistence).
 - **Compare with HEAD.** It shows the working-tree file only. The diff viewer's side-by-side has no
   counterpart here
 - **Hold more than one file.** Opening another image replaces the current one
-- **Zoom beyond fit and 1:1**, or pan except by scrolling
 - **Stream large files.** The whole file is sent base64 over the websocket, which is the same limit the
   thumbnails accept. Neither read has a size cap
 - **Open from the context menu's "Load in left/right panel".** That action reads with

@@ -1,4 +1,5 @@
-// Tests for webapp/src/chat-panel/lightbox-zoom.js — the lightbox's mouse zoom.
+// Tests for webapp/src/image-zoom.js, through the chat's lightbox. The image
+// viewer uses the same module; image-viewer.test.js covers what it adds.
 //
 // jsdom lays nothing out, so the picture's box is stubbed: 400×300 when
 // fitted, centred on (500, 400), from a 1600×1200 file. The stub applies the
@@ -6,20 +7,24 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { boundView, wheelFactor, zoomView } from './lightbox-zoom.js';
+import { boundView, wheelFactor, zoomView } from '../image-zoom.js';
 import { mountPanel, settle } from './test-helpers.js';
 
 const FIT = { width: 400, height: 300 };
 const CENTRE = { x: 500, y: 400 };
 const SRC = 'data:image/png;base64,X';
 
-/** The view the module last wrote, read back off the element. */
+/** The view the module last wrote, read back off the element, in px. */
 function viewOf(img) {
-  const found = /^translate\((.+)px, (.+)px\) scale\((.+)\)$/.exec(
+  const found = /^translate\((.+)%, (.+)%\) scale\((.+)\)$/.exec(
     img.style.transform,
   );
   if (!found) return { x: 0, y: 0, scale: 1 };
-  return { x: +found[1], y: +found[2], scale: +found[3] };
+  return {
+    x: (found[1] / 100) * FIT.width,
+    y: (found[2] / 100) * FIT.height,
+    scale: +found[3],
+  };
 }
 
 /** Which part of the picture is at a screen point, from its centre, in px. */
@@ -38,8 +43,6 @@ async function openLightbox() {
   await settle(panel);
   const img = panel.shadowRoot.querySelector('.lightbox-image');
   Object.defineProperties(img, {
-    offsetWidth: { value: FIT.width },
-    offsetHeight: { value: FIT.height },
     naturalWidth: { value: 1600 },
     naturalHeight: { value: 1200 },
   });
@@ -93,9 +96,9 @@ const doubleClick = (img, x, y) =>
 
 describe('the view', () => {
   it('keeps the point under the cursor where it is', () => {
-    const point = { x: 120, y: -60 };
-    const before = { scale: 2, x: 30, y: 10 };
-    const after = zoomView(before, 5, point, FIT);
+    const point = { x: 0.3, y: -0.2 };
+    const before = { scale: 2, x: 0.1, y: 0.05 };
+    const after = zoomView(before, 5, point);
     expect((point.x - after.x) / after.scale).toBeCloseTo(
       (point.x - before.x) / before.scale,
     );
@@ -106,16 +109,18 @@ describe('the view', () => {
 
   it('always covers the rectangle the fitted picture filled', () => {
     // At 3× there is one fitted width of picture spare on either side.
-    expect(boundView({ scale: 3, x: 9999, y: -9999 }, FIT)).toEqual({
+    expect(boundView({ scale: 3, x: 99, y: -99 })).toEqual({
       scale: 3,
-      x: 400,
-      y: -300,
+      x: 1,
+      y: -1,
     });
   });
 
   it('is centred when fitted, wherever it was dragged to', () => {
-    const view = boundView({ scale: 1, x: 80, y: 80 }, FIT);
-    expect(view).toEqual({ scale: 1, x: 0, y: 0 });
+    const view = boundView({ scale: 1, x: 0.2, y: 0.2 });
+    expect(view.scale).toBe(1);
+    expect(view.x).toBeCloseTo(0);
+    expect(view.y).toBeCloseTo(0);
   });
 });
 
@@ -176,13 +181,11 @@ describe('the lightbox', () => {
     pointer(img, 'pointerdown', 500, 400);
     expect(img.classList.contains('dragging')).toBe(true);
     pointer(img, 'pointermove', 470, 440);
-    expect(viewOf(img)).toEqual({
-      scale: start.scale,
-      x: start.x - 30,
-      y: start.y + 40,
-    });
+    expect(viewOf(img).scale).toBe(start.scale);
+    expect(viewOf(img).x).toBeCloseTo(start.x - 30);
+    expect(viewOf(img).y).toBeCloseTo(start.y + 40);
     pointer(img, 'pointermove', 5000, 440);
-    expect(viewOf(img).x).toBe((FIT.width * (start.scale - 1)) / 2);
+    expect(viewOf(img).x).toBeCloseTo((FIT.width * (start.scale - 1)) / 2);
     pointer(img, 'pointerup', 5000, 440);
     expect(img.classList.contains('dragging')).toBe(false);
     const dropped = viewOf(img);

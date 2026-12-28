@@ -10,6 +10,8 @@
 //      lands over a later one.
 //   3. **The picture follows the file on disk.** `files-modified` naming it
 //      re-reads it; naming something else does not.
+//   4. **The zoom belongs to one picture.** Another file opens fitted, and the
+//      corner button always says what it will do.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -274,38 +276,123 @@ describe('following the file on disk', () => {
   });
 });
 
-describe('fit and actual size', () => {
-  it('opens fitted; a click or the button switches, and back', async () => {
-    fakeRead(async () => ({ data_uri: RED }));
-    const el = mount();
-    await el.openFile({ path: 'a.png' });
-    await settle(el);
-    const frame = () => el.shadowRoot.querySelector('.frame');
-    const button = () => el.shadowRoot.querySelector('.float-btn');
-    expect(frame().classList.contains('fit')).toBe(true);
-    expect(button().textContent).toBe('1:1');
-    img(el).click();
-    await settle(el);
-    expect(frame().classList.contains('actual')).toBe(true);
-    expect(button().textContent).toBe('Fit');
-    button().click();
-    await settle(el);
-    expect(frame().classList.contains('fit')).toBe(true);
-  });
+describe('zoom', () => {
+  // The gestures themselves are covered through the lightbox, which uses the
+  // same module (chat-panel/lightbox-zoom.test.js). jsdom lays nothing out, so
+  // the picture is given a box: 400×300 fitted, from a 1600×1200 file.
+  function layOut(picture, natural = [1600, 1200]) {
+    for (const [i, name] of ['naturalWidth', 'naturalHeight'].entries()) {
+      Object.defineProperty(picture, name, { value: natural[i], configurable: true });
+    }
+    picture.getBoundingClientRect = () => {
+      const s = scaleOf(picture);
+      return {
+        left: 500 - 200 * s, top: 400 - 150 * s, width: 400 * s, height: 300 * s,
+      };
+    };
+    picture.dispatchEvent(new Event('load'));
+  }
 
-  it('opens a different image fitted again, and keeps the choice on a reload', async () => {
+  const scaleOf = (picture) =>
+    Number(/scale\((.+)\)/.exec(picture.style.transform)?.[1] ?? 1);
+  const button = (el) => el.shadowRoot.querySelector('.float-btn');
+
+  function wheel(el, extra = {}) {
+    const event = new WheelEvent('wheel', {
+      clientX: 500, clientY: 400, deltaY: -100, bubbles: true, cancelable: true, ...extra,
+    });
+    img(el).dispatchEvent(event);
+    return event;
+  }
+
+  async function open(path = 'a.png') {
     const read = fakeRead(async () => ({ data_uri: RED }));
     const el = mount();
-    await el.openFile({ path: 'a.png' });
+    await el.openFile({ path });
     await settle(el);
+    layOut(img(el));
+    await settle(el);
+    return { el, read };
+  }
+
+  it('opens fitted, zooms on the wheel, and the button fits it again', async () => {
+    const { el } = await open();
+    expect(scaleOf(img(el))).toBe(1);
+    expect(button(el).textContent).toBe('1:1');
+    expect(wheel(el).defaultPrevented).toBe(true);
+    await settle(el);
+    expect(scaleOf(img(el))).toBeCloseTo(Math.exp(0.15));
+    expect(button(el).textContent).toBe('Fit');
+    button(el).click();
+    await settle(el);
+    expect(scaleOf(img(el))).toBe(1);
+    expect(button(el).textContent).toBe('1:1');
+  });
+
+  it('goes to actual size by the button or a double-click, not a click', async () => {
+    const { el } = await open();
+    // A click ends every drag, so it must not be a gesture of its own.
     img(el).click();
+    expect(scaleOf(img(el))).toBe(1);
+    button(el).click();
+    await settle(el);
+    expect(scaleOf(img(el))).toBe(4);
+    const doubleClick = () => img(el).dispatchEvent(
+      new MouseEvent('dblclick', { clientX: 500, clientY: 400, bubbles: true }),
+    );
+    doubleClick();
+    await settle(el);
+    expect(scaleOf(img(el))).toBe(1);
+    expect(button(el).textContent).toBe('1:1');
+    doubleClick();
+    await settle(el);
+    expect(scaleOf(img(el))).toBe(4);
+    expect(button(el).textContent).toBe('Fit');
+  });
+
+  it('opens a different image fitted, and keeps the zoom on the same one', async () => {
+    const { el, read } = await open();
+    wheel(el);
+    const zoomed = scaleOf(img(el));
     await el.openFile({ path: 'a.png' });
     await settle(el);
-    expect(el.shadowRoot.querySelector('.frame.actual')).toBeTruthy();
+    expect(scaleOf(img(el))).toBe(zoomed);
     read.mockResolvedValueOnce({ data_uri: BLUE });
     await el.openFile({ path: 'b.png' });
     await settle(el);
-    expect(el.shadowRoot.querySelector('.frame.fit')).toBeTruthy();
+    expect(scaleOf(img(el))).toBe(1);
+    expect(button(el).textContent).toBe('1:1');
+  });
+
+  it('keeps the zoom when the file is rewritten at the same size only', async () => {
+    const { el, read } = await open();
+    wheel(el);
+    const zoomed = scaleOf(img(el));
+    read.mockResolvedValue({ data_uri: BLUE });
+    await el.refreshOpenFiles();
+    await settle(el);
+    layOut(img(el));
+    await settle(el);
+    expect(scaleOf(img(el))).toBe(zoomed);
+    layOut(img(el), [800, 800]);
+    await settle(el);
+    expect(scaleOf(img(el))).toBe(1);
+    expect(button(el).textContent).toBe('1:1');
+  });
+
+  it('says 1:1 again when the picture comes back after a failed read', async () => {
+    const { el, read } = await open();
+    wheel(el);
+    read.mockRejectedValueOnce(new Error('File not found: a.png'));
+    await el.refreshOpenFiles();
+    await settle(el);
+    expect(img(el)).toBeNull();
+    await el.refreshOpenFiles();
+    await settle(el);
+    layOut(img(el));
+    await settle(el);
+    expect(scaleOf(img(el))).toBe(1);
+    expect(button(el).textContent).toBe('1:1');
   });
 });
 
