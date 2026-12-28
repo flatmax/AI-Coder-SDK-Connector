@@ -36,7 +36,9 @@ from claude_agent_sdk import (
     TaskStartedMessage,
     TaskUpdatedMessage,
     TextBlock,
+    ToolResultBlock,
     ToolUseBlock,
+    UserMessage,
 )
 
 from aic_dc.claude_code import session as session_module
@@ -2372,6 +2374,70 @@ class TestTurnRouting:
         streams = engine.active_streams()
         assert [s["request_id"] for s in streams] == [REQUEST_ID]
         assert streams[0]["background"] is True
+
+    async def test_a_picture_is_replayed_on_the_card_of_the_turn_that_read_it(
+        self, engine
+    ):
+        """Two turns are live and each read a picture: the older one through
+        its background subagent. A reload finds each on its own turn."""
+
+        def read(tool_use_id, parent=None):
+            return [
+                AssistantMessage(
+                    content=[
+                        ToolUseBlock(
+                            id=tool_use_id, name="Read", input={"file_path": "/tmp/b.png"}
+                        )
+                    ],
+                    model="m",
+                    parent_tool_use_id=parent,
+                    message_id=f"msg_{tool_use_id}",
+                ),
+                UserMessage(
+                    content=[ToolResultBlock(tool_use_id=tool_use_id, content="ok")],
+                    parent_tool_use_id=parent,
+                ),
+            ]
+
+        def ref(tool_use_id):
+            return {
+                "session_id": "sess-1",
+                "entry_uuid": f"u-{tool_use_id}",
+                "block": 0,
+                "item": 0,
+                "media_type": "image/png",
+                "tool_use_id": tool_use_id,
+            }
+
+        snapshots = []
+
+        async def reload():
+            engine.note_result_images([ref("toolu_inner"), ref("toolu_main")])
+            snapshots.append(engine.active_streams())
+
+        await self.two_turns(
+            engine,
+            [
+                DEFAULT_MESSAGES[0],
+                *read("toolu_inner", parent="toolu_task-1"),
+                *read("toolu_main"),
+                reload,
+                result_message(),
+            ],
+        )
+        pictures = {
+            stream["request_id"]: [
+                r["tool_use_id"]
+                for block in stream["blocks"]
+                for r in ((block["tool"] or {}).get("result") or {}).get("image_refs", [])
+            ]
+            for stream in snapshots[0]
+        }
+        assert pictures == {REQUEST_ID: ["toolu_inner"], self.SECOND: ["toolu_main"]}
+
+    async def test_a_picture_with_no_turn_to_show_it_is_dropped(self, engine):
+        engine.note_result_images([{"tool_use_id": "toolu_gone"}])
+        assert engine.active_streams() == []
 
     async def test_a_subagents_permission_prompt_is_its_turns(self, engine):
         release = asyncio.Event()

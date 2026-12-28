@@ -12,8 +12,9 @@
 //     the SVG viewer, the markdown preview and the chat's image thumbnails
 //     use. A file outside the repository, opened from a chip in the chat,
 //     is read with `Repo.get_outside_image` (`imageReadMethod`).
-//   - Draws it shrunk to fit the pane, never enlarged; a click or the corner
-//     button switches to actual size, scrolling when larger than the pane.
+//   - Draws it shrunk to fit the pane, never enlarged, and zooms from there
+//     with the mouse as the chat's lightbox does (image-zoom.js). The corner
+//     button switches between fitted and actual size.
 //   - Reloads when `files-modified` names the open file, so a regenerated
 //     picture replaces the old one.
 //
@@ -30,6 +31,16 @@ import {
   rpcErrorMessage,
   unwrapRpc,
 } from './diff-viewer/fetch.js';
+import {
+  isZoomed,
+  onZoomDoubleClick,
+  onZoomPointerDown,
+  onZoomPointerEnd,
+  onZoomPointerMove,
+  onZoomWheel,
+  resetZoom,
+  zoomToActual,
+} from './image-zoom.js';
 import { imageReadMethod, toRepoPath } from './repo-path.js';
 
 export class ImageViewer extends LitElement {
@@ -42,8 +53,8 @@ export class ImageViewer extends LitElement {
     _error: { type: String, state: true },
     /** Natural size once the browser has decoded it. */
     _size: { type: Object, state: true },
-    /** Actual size (true) or shrunk to fit (false). */
-    _actual: { type: Boolean, state: true },
+    /** Drawn larger than fitted. The view itself is image-zoom.js's. */
+    _zoomed: { type: Boolean, state: true },
   };
 
   static styles = css`
@@ -73,12 +84,12 @@ export class ImageViewer extends LitElement {
       color: var(--accent-primary, #58a6ff);
     }
 
-    /* The pane. Fit centres the picture; actual size lets it overflow and
-     * scroll, with auto margins centring it while it is smaller. */
+    /* The pane. The picture is fitted and centred in it, and a zoomed one
+     * is cut off at its edge. */
     .frame {
       flex: 1;
       min-height: 0;
-      overflow: auto;
+      overflow: hidden;
       display: flex;
       padding: 40px 24px 24px;
       box-sizing: border-box;
@@ -86,26 +97,26 @@ export class ImageViewer extends LitElement {
     .frame img {
       margin: auto;
       display: block;
-      /* A checkerboard under the picture, so transparency reads as
-       * transparency rather than as the page colour. */
-      background-color: #e6e6e6;
-      background-image:
-        conic-gradient(#c4c4c4 25%, transparent 0 50%, #c4c4c4 0 75%, transparent 0);
-      background-size: 16px 16px;
-      box-shadow: 0 0 0 1px rgba(240, 246, 252, 0.15);
-      image-rendering: auto;
-    }
-    .frame.fit img {
       max-width: 100%;
       max-height: 100%;
       object-fit: contain;
       cursor: zoom-in;
+      user-select: none;
+      /* A checkerboard under the picture, so transparency reads as
+       * transparency rather than as the page colour. It and the outline
+       * are divided by the zoom, to stay the same size on screen. */
+      background-color: #e6e6e6;
+      background-image:
+        conic-gradient(#c4c4c4 25%, transparent 0 50%, #c4c4c4 0 75%, transparent 0);
+      background-size: calc(16px / var(--zoom, 1)) calc(16px / var(--zoom, 1));
+      box-shadow: 0 0 0 calc(1px / var(--zoom, 1)) rgba(240, 246, 252, 0.15);
+      image-rendering: auto;
     }
-    .frame.actual img {
-      max-width: none;
-      max-height: none;
-      flex-shrink: 0;
-      cursor: zoom-out;
+    .frame img.zoomed {
+      cursor: grab;
+    }
+    .frame img.dragging {
+      cursor: grabbing;
     }
 
     .problem {
@@ -173,7 +184,7 @@ export class ImageViewer extends LitElement {
     this._src = '';
     this._error = '';
     this._size = null;
-    this._actual = false;
+    this._zoomed = false;
     // Bumped by every read, so a slow read cannot land over a later one.
     this._generation = 0;
     this._onFilesModified = this._onFilesModified.bind(this);
@@ -216,7 +227,7 @@ export class ImageViewer extends LitElement {
     }
     if (path !== this._path) {
       this._size = null;
-      this._actual = false;
+      this._fit();
     }
     this._path = path;
     this._src = src;
@@ -246,7 +257,7 @@ export class ImageViewer extends LitElement {
     this._src = '';
     this._error = '';
     this._size = null;
-    this._actual = false;
+    this._zoomed = false;
     this._dispatchActiveFileChanged();
   }
 
@@ -293,7 +304,14 @@ export class ImageViewer extends LitElement {
 
   _onLoad(event) {
     const img = event.target;
-    this._size = { width: img.naturalWidth, height: img.naturalHeight };
+    const { naturalWidth: width, naturalHeight: height } = img;
+    // A file rewritten on disk keeps its zoom, so a regenerated picture can be
+    // compared at the same spot. One of another size has no same spot.
+    if (this._size?.width !== width || this._size?.height !== height) {
+      resetZoom(img);
+    }
+    this._size = { width, height };
+    this._zoomed = isZoomed(img);
   }
 
   _onImageError() {
@@ -302,8 +320,32 @@ export class ImageViewer extends LitElement {
     this._error = `${toRepoPath(this._path)} could not be drawn as an image.`;
   }
 
-  _toggleActual() {
-    this._actual = !this._actual;
+  get _img() {
+    return this.shadowRoot?.querySelector('.frame img') ?? null;
+  }
+
+  _fit() {
+    if (this._img) resetZoom(this._img);
+    this._zoomed = false;
+  }
+
+  _onWheel(event) {
+    onZoomWheel(event);
+    this._zoomed = this._img !== null && isZoomed(this._img);
+  }
+
+  _onDoubleClick(event) {
+    onZoomDoubleClick(event);
+    this._zoomed = isZoomed(event.currentTarget);
+  }
+
+  _onButton() {
+    if (this._zoomed) {
+      this._fit();
+      return;
+    }
+    zoomToActual(this._img);
+    this._zoomed = isZoomed(this._img);
   }
 
   _toast(message) {
@@ -342,25 +384,29 @@ export class ImageViewer extends LitElement {
       <div class="label" title=${name}>
         ${name}${size ? html`<span class="size">${size}</span>` : null}
       </div>
-      <div class="frame ${this._actual ? 'actual' : 'fit'}">
+      <div class="frame" @wheel=${this._onWheel}>
         ${showing
           ? html`<img
               src=${this._src}
               alt=${name}
-              title=${this._actual ? 'Click to fit the pane' : 'Click for actual size'}
+              draggable="false"
               @load=${this._onLoad}
               @error=${this._onImageError}
-              @click=${this._toggleActual}
+              @dblclick=${this._onDoubleClick}
+              @pointerdown=${onZoomPointerDown}
+              @pointermove=${onZoomPointerMove}
+              @pointerup=${onZoomPointerEnd}
+              @pointercancel=${onZoomPointerEnd}
             />`
           : html`<div class="problem">${this._error}</div>`}
       </div>
       ${showing
         ? html`<button
             class="float-btn"
-            title=${this._actual ? 'Fit the pane' : 'Actual size'}
-            aria-label=${this._actual ? 'Fit the pane' : 'Actual size'}
-            @click=${this._toggleActual}
-          >${this._actual ? 'Fit' : '1:1'}</button>`
+            title=${this._zoomed ? 'Fit the pane' : 'Actual size'}
+            aria-label=${this._zoomed ? 'Fit the pane' : 'Actual size'}
+            @click=${this._onButton}
+          >${this._zoomed ? 'Fit' : '1:1'}</button>`
         : null}
     `;
   }

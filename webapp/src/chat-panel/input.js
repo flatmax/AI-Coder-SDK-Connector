@@ -54,6 +54,7 @@ import {
   parkBackgroundTurn,
   startStreamTimerTick,
 } from './streaming.js';
+import { loadDraftImages, saveDraftImages } from './image-draft.js';
 import { setSearchMode } from './search.js';
 import { clearSubagentTabs } from './subagent-tabs.js';
 import {
@@ -100,6 +101,35 @@ export function _saveDraft(value) {
   } catch {
     /* localStorage unavailable — silent. */
   }
+}
+
+/**
+ * Replace the pending images and remember them, so a refresh
+ * keeps them as it keeps the text. Every change to the strip
+ * goes through here; only the restore below does not.
+ */
+function setPendingImages(panel, images) {
+  panel._pendingImages = images;
+  panel._pendingImagesTouched = true;
+  saveDraftImages(images);
+}
+
+/**
+ * Put the remembered images back in the main tab's strip.
+ *
+ * The read is asynchronous, so the strip may have been used
+ * before it answers. Whatever the user did then wins — a paste
+ * is not overwritten, and images already sent do not come back.
+ * The flag also covers a panel that is detached and re-attached,
+ * whose own strip is newer than the stored one.
+ */
+export async function restoreDraftImages(panel) {
+  const images = await loadDraftImages();
+  if (images.length === 0 || panel._pendingImagesTouched) return;
+  const tab = panel._tabs.get('main');
+  if (!tab || tab.pendingImages.length > 0) return;
+  tab.pendingImages = images;
+  panel.requestUpdate();
 }
 
 // ---------------------------------------------------------------
@@ -221,7 +251,7 @@ export async function send(panel) {
   // persisted copy so the next refresh starts
   // clean.
   _saveDraft('');
-  panel._pendingImages = [];
+  setPendingImages(panel, []);
   panel._streaming = true;
   panel._streamingContent = '';
   // Clear last turn's blocks before the first chunk of this one can
@@ -953,10 +983,14 @@ export function onHistorySelect(panel, event) {
     ? event.detail.images
     : [];
   panel._input = text;
+  // The images below are remembered as they are
+  // attached, so remember the text too — otherwise a
+  // refresh pairs them with the draft they replaced.
+  _saveDraft(text);
   // Replace pending images with the recalled set.
   // Clear first so a recall doesn't accumulate
   // on top of whatever the user had drafted.
-  panel._pendingImages = [];
+  setPendingImages(panel, []);
   for (const dataUri of images) {
     addPendingImage(panel, dataUri);
   }
@@ -1057,17 +1091,17 @@ export function addPendingImage(panel, dataUri) {
     );
     return false;
   }
-  panel._pendingImages = [...panel._pendingImages, dataUri];
+  setPendingImages(panel, [...panel._pendingImages, dataUri]);
   return true;
 }
 
 /** Remove a pending image by index. */
 export function removePendingImage(panel, index) {
   if (index < 0 || index >= panel._pendingImages.length) return;
-  panel._pendingImages = [
+  setPendingImages(panel, [
     ...panel._pendingImages.slice(0, index),
     ...panel._pendingImages.slice(index + 1),
-  ];
+  ]);
 }
 
 /**

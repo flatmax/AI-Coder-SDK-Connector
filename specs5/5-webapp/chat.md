@@ -247,15 +247,18 @@ and the picture in the result had been flattened to text.
   subagent's tool results are announced too, since `history_image` searches the subagent transcripts
 - **Restored, the pointers are on the result.** `history_load` adds `image_refs` to a tool result that
   had pictures, and only then. A text-only result has no such key, like a live one
+- **Replayed mid-turn, they are on the result too** (2026-12-28). A page reloaded while the turn runs
+  missed `toolResultImages`, and the live map died with the old page. So the mirror's observer also hands
+  the pointers to the turn that owns the card, and the blocks in `active_streams` carry the same
+  `image_refs`. A background subagent's picture goes to the older turn that spawned it. Before this, the
+  pictures vanished on a reload and came back only once the turn had ended and the page was loaded again
 
 What it does not do:
 
-- **A client that reconnects mid-turn shows no pictures on that turn's cards** until the session is next
-  loaded from the transcript (a page reload or a resume). The in-flight blocks a reconnect replays come
-  from the turn translator, which never sees the reply entry's uuid. The live map is the panel's own and
-  does not survive a reload
+- **A picture a background subagent reads while no turn is in flight is not announced**, so its card shows
+  none until the session is loaded from the transcript ([../next.md](../next.md) § C16)
 - **A subagent row's hover shows the pictures its calls wrote, not those they read**
-- **No enlargement beyond the lightbox**, and no opening a read picture in the image viewer. The viewer
+- **No opening a read picture in the image viewer**; the lightbox is where it can be enlarged. The viewer
   reads files in the repository, and these pictures are transcript bytes
 - **Not yet driven against a live turn.** Checked in headless Chrome on 2026-12-13, on a Vite dev
   server with the RPC faked: two restored `Read` cards for `/tmp/silk/top_small.png` and
@@ -500,7 +503,7 @@ prompt for the user to send would be racing the agent's own recovery, and would 
 - Enter to send, Shift+Enter for newline
 - Image paste — base64 encoded, size and count limits enforced
 - Undo/redo workaround — native undo is broken in shadow DOM textareas when the framework re-renders set value programmatically; intercept Ctrl+Z and delegate via deprecated exec-command fallback
-- Draft persistence — the in-progress draft is written to `localStorage` on every input event and restored on reconnect / refresh. Cleared on send. Pending images are not persisted. See `specs-reference/5-webapp/chat.md` for the storage key
+- Draft persistence — the in-progress draft is written to `localStorage` on every input event and restored on reconnect / refresh. Cleared on send. Pending images are remembered too, on every change to the strip, but in IndexedDB: five images of 5 MiB do not fit in `localStorage`. That read is asynchronous, so anything the user pastes or sends before it answers wins over the remembered set. See `specs-reference/5-webapp/chat.md` for the storage keys
 ### Slash Commands
 - A leading `/` is not intercepted by the panel. Commands from `.claude/commands/`, skills, plugin commands and the CLI's own built-ins are the engine's and pass through untouched — including a mistyped one, which the CLI names better than the panel could
 - A routed command returns `{status: "routed", target}` synchronously; the panel opens the surface `target` names and renders the reply as a system note saying where it went. A denied one returns `{status: "unsupported"}` with the reason, rendered the same way. Neither reaches the model
@@ -560,6 +563,17 @@ never a dismiss (see [permission-dialog.md](permission-dialog.md)).
 - Base64 data URI encoding
 - Thumbnail previews with remove button below textarea
 - Lightbox overlay on click (full-size view, Escape to close)
+- **The lightbox zooms with the mouse** (2026-12-28, `image-zoom.js`, shared with the
+  [image viewer](image-viewer.md#display)). It opens fitted:
+  - **Wheel** zooms about the cursor, at the SVG viewer's rate, from fitted to eight times actual size. Ctrl
+    with the wheel and a trackpad pinch do the same, and are kept from zooming the whole app
+  - **Drag** moves a zoomed picture. It always covers the rectangle it filled when fitted, so it cannot be
+    lost off the edge, and any part of it can be brought clear of the buttons
+  - **Double-click** goes to actual size at that spot (2× if it was already there), and back to fitted
+  - The zoom is not kept: closing the lightbox drops it. It is written on the element and not in a
+    reactive property, because that would re-render the transcript on every wheel tick
+  - Checked in headless Chrome with real wheel and mouse input, on a Vite dev server with no backend. Not
+    checked in Firefox, or with touch, which has no pinch zoom of its own here
 - Re-attach button on thumbnails and in lightbox (see [images.md](../4-features/images.md))
 - **A restored prompt carries pointers where a live one carries bytes.** A message the user pasted into this session holds its data URIs; the same message reached by resuming or by reconnecting holds `image_refs`, and each is resolved through `history_image` after the transcript is on screen — never before it, so the text is readable while the bytes are still arriving. A resolved pointer becomes the same tile a pasted image gets, lightbox and re-attach included, because re-attaching from a past session is one of the two documented paths into the composer. Unresolved tiles hold their final size, and a pointer that cannot be read keeps a marked tile with the reason rather than vanishing. The fetching is shared with the history browser's — same pointers, same sequential reads, same cache-the-failures rule, one implementation
 - No token estimate is shown. AIC⚡DC does not count tokens; the numbers it shows are the engine's own, reported once the turn is under way ([§ Live Token Counter](#live-token-counter)) and finally in the footer ([§ The Token Split](#the-token-split)). Nothing is shown for a prompt not yet sent, which is the only figure that would have to be guessed

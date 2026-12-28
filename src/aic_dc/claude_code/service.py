@@ -3380,7 +3380,9 @@ class ClaudeCodeService:
         ``toolResult`` event goes out from the SDK's message, before the CLI
         has written the entry, so it has no address to give either. Each
         pointer names its ``tool_use_id`` and the browser attaches it to
-        that card whichever of the two arrives first.
+        that card whichever of the two arrives first. The turn keeps them
+        too, for a browser that reloads before it ends: that one missed the
+        event, and replays the turn from ``active_streams``.
 
         Only inside a turn: entries mirrored with no turn in flight are a
         resume or a re-import replaying history that every client already
@@ -3432,6 +3434,7 @@ class ClaudeCodeService:
                 request_id,
             )
         if tool_refs:
+            self.session.note_result_images(tool_refs)
             self._dispatch_soon(
                 Event("toolResultImages", {"image_refs": tool_refs}),
                 request_id,

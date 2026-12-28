@@ -252,6 +252,12 @@ since `compact_boundary` can arrive just after `streamComplete`.
 | `aic-dc-thinking-collapsed` | `"true"` / `"false"` | Whether thinking regions start collapsed (default `"true"`) |
 | `aic-dc-tool-cards-collapsed` | `"true"` / `"false"` | Whether tool cards start collapsed (default `"true"`) |
 
+### IndexedDB
+
+| Database | Store | Key | Type | Purpose |
+|---|---|---|---|---|
+| `aic-dc.chat` (version 1) | `draft` | `images` | array of data URIs | The main tab's pending images. Written on every change to the strip; deleted when it empties, which includes send. Restored after `connectedCallback` unless the strip has been used since. Global rather than per-repo, like `aic-dc.chat.draft` |
+
 Input history is NOT persisted — session-scoped only.
 
 There is no `aic-dc-mode` key. Mode was server state broadcast as `modeChanged`; a preset is a browser-local

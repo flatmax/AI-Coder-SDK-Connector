@@ -3626,3 +3626,43 @@ What this does **not** do:
 the conversation. Or an image card with no thumbnail, which means `files_modified` did not reach
 the browser. Or a generated image missing from the file tree, which means the bridge's push did not
 arrive.
+
+---
+
+<a id="ag-r-40"></a>
+## AG-R-40 — `agy` 1.6.4 ignores the saved login in every root this app makes **(open 2026-12-28)**
+
+**Seen live, 2026-12-28.** `generate_image` failed twice, both times with *"agy exited before sending
+its init frame"*. The last image known to work was on 2026-12-12, on 1.5.29.
+
+**Cause, measured.** 1.6.4 uses the login in the OS keyring only when the empty file
+`.gemini/antigravity-unified-session` exists in its `HOME`. The user's own `~/.gemini` has had one since
+2026-12-26. A root made by `roots.prepare` ([AG-21](decisions.md#ag-21)) does not. Without it, `agy` logs
+*"silent auth failed"*, starts a browser sign-in nobody can see, and gives up after 60 s. Two throwaway
+roots that differed only by that file, with the same keyring and session bus:
+
+- **Without it:** *"silent auth failed"*, exit 1
+- **With it:** *"ChainedAuth: authenticated via keyring"*, an init frame, exit 0
+
+**Reach.** Only `generate_image` was seen to fail. `second_opinion` uses the same ephemeral root, and
+`agy` as master uses `master_root`, which goes through the same `prepare`. Both probably fail the same
+way, and neither was tried.
+
+**What would close it:** `prepare` creates the empty file in the root when the user's own `~/.gemini` has
+it, and a test pins both cases. Copying the file's presence, rather than always creating it, keeps a
+machine that never signed in from claiming that it did. Then one live image, one second opinion and one
+`agy` master turn. The error should also say that sign-in failed, because the present one names a missing
+frame.
+
+**Running without a login is not the fix.** The model is on Google's servers, so `agy` needs either the
+account or a key:
+
+- **A Gemini API key.** `agy` takes one: its changelog says to set `modelProvider: "gemini"` in
+  `settings.json` and export `GEMINI_API_KEY`, which `PASSTHROUGH` already lets through. Not tried here.
+  This app's SDK transport also uses a key (`engines.consultant: "sdk"`)
+- **What a key costs.** A free-tier key allows no images at all
+  ([AG-12](decisions.md#ag-12--the-free-ai-studio-tier-is-chosen-not-defaulted-into-user)). A key with
+  billing is charged per use, on top of the subscription `agy` was chosen to reach
+  ([AG-16](decisions.md#ag-16))
+
+**Tripwire:** *"exited before sending its init frame"* after about 60 s, while `agy` in a terminal works.

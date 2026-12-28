@@ -355,6 +355,9 @@ class TurnTranslator:
         # tool_use_ids a permission dialog was shown for. Written by
         # note_permission_prompt, read when the card is built.
         self._gated: set[str] = set()
+        # tool_use_id → pointers to the pictures its result held. Written by
+        # note_result_images, read when the result is built.
+        self._result_images: dict[str, list[dict[str, Any]]] = {}
         # model → this turn's token counters so far, summed over the
         # assistant messages that reported them. See _note_usage.
         self._usage: dict[str, dict[str, int]] = {}
@@ -406,6 +409,32 @@ class TurnTranslator:
         block = self._blocks.get(tool_use_id)
         if block is not None and block.tool is not None:
             block.tool = {**block.tool, "gated": True}
+
+    def note_result_images(self, tool_use_id: str, refs: list[dict[str, Any]]) -> None:
+        """Keep the pointers to the pictures a tool answered with.
+
+        Called by the service when the transcript mirror takes the reply
+        entry, because a pointer names that entry's uuid and no SDK message
+        carries it. The browsers connected now hear ``toolResultImages``; a
+        browser that reloads mid-turn has only :meth:`rendered_blocks`, so
+        the card has to carry the pointers as well, under the same
+        ``image_refs`` key a card restored from the transcript uses.
+
+        The entry and the result race, so both orders are handled: a card
+        that already has its result is patched here, and a result that
+        comes later picks the pointers up in ``_tool_result``. The result
+        dict is replaced rather than changed in place, because the
+        ``toolResult`` event already sent holds the same object.
+        """
+        known = self._result_images.setdefault(tool_use_id, [])
+        known.extend(ref for ref in refs if ref not in known)
+        if not known:
+            return
+        block = self._blocks.get(tool_use_id)
+        if block is None or block.tool is None or "result" not in block.tool:
+            return
+        result = {**block.tool["result"], "image_refs": list(known)}
+        block.tool = {**block.tool, "result": result}
 
     def rendered_blocks(self) -> list[dict[str, Any]]:
         """Replay payload for a client that reconnects mid-turn."""
@@ -1380,6 +1409,10 @@ class TurnTranslator:
             "duration_ms": duration_ms,
             "files_modified": files,
         }
+        images = self._result_images.get(tool_use_id)
+        if images:
+            # Only when there are some, as on a restored card.
+            payload["image_refs"] = list(images)
 
         block = self._blocks.get(tool_use_id)
         if block is not None:

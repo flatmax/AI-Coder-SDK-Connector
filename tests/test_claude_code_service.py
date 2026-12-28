@@ -126,6 +126,8 @@ class FakeSession:
         self.active_request_id = None
         # Tool use IDs the broker recorded against the turn in flight.
         self.permission_prompts: list[str | None] = []
+        # Picture pointers the service handed over for a mid-turn reload.
+        self.result_images: list[dict] = []
 
         self.connect_calls: list[str | None] = []
         # `(resume, fork_session)` per connect. Separate from
@@ -220,6 +222,9 @@ class FakeSession:
         if self.control_error is not None:
             raise self.control_error
         return self.interrupt_result
+
+    def note_result_images(self, refs):
+        self.result_images.extend(refs)
 
     def note_permission_prompt(self, tool_use_id=None):
         """What the real session returns: the turn the dialog belongs to.
@@ -1681,6 +1686,14 @@ class TestToolResultImages:
         await seed_read_of_an_image(mirroring, "sess-1")
         await finish_turns(mirroring)
         assert "cGl4" not in str(events.payload_of("toolResultImages"))
+
+    async def test_the_turn_keeps_the_pointer_for_a_reload(self, mirroring, events):
+        """The event reaches only the browsers connected now. One that
+        reloads before the turn ends replays the session's copy."""
+        await seed_read_of_an_image(mirroring, "sess-1")
+        await finish_turns(mirroring)
+        announced = events.payload_of("toolResultImages")["image_refs"]
+        assert mirroring.session.result_images == announced
 
     async def test_it_is_not_announced_as_a_paste(self, mirroring, events):
         await seed_read_of_an_image(mirroring, "sess-1")
@@ -4052,6 +4065,57 @@ class TestImagesAreFetchedOneAtATime:
         assert pointer["tool_use_id"] == "toolu_read"
         assert card["result"]["preview"] == "[image]"
         answer = await wired.history_image(
+            pointer["session_id"],
+            pointer["entry_uuid"],
+            pointer["block"],
+            pointer["item"],
+        )
+        assert answer == {"data_uri": "data:image/png;base64,cGl4"}
+
+    async def test_a_card_replayed_mid_turn_resolves_to_the_bytes(
+        self, tmp_path, events, session_id
+    ):
+        """The same round trip for a page reloaded while the turn runs, whose
+        cards come from the live turn and not from the transcript. A real
+        session, because the hand-over between the two is what is tested."""
+        from claude_agent_sdk import (
+            AssistantMessage,
+            ToolResultBlock,
+            ToolUseBlock,
+            UserMessage,
+        )
+
+        from aic_dc.claude_code.messages import TurnTranslator
+        from aic_dc.claude_code.session import ActiveTurn
+
+        repo = tmp_path / "repo2"
+        repo.mkdir()
+        svc = ClaudeCodeService(
+            FakeConfig(repo), event_callback=events, engine_config=EngineConfig()
+        )
+        turn = ActiveTurn(REQUEST_ID, TurnTranslator(REQUEST_ID), "2026-12-28T00:00:00Z")
+        svc.session._active_turn = turn
+        turn.translator.translate(
+            AssistantMessage(
+                content=[
+                    ToolUseBlock(
+                        id="toolu_read",
+                        name="Read",
+                        input={"file_path": "/tmp/silk/top_small.png"},
+                    )
+                ],
+                model="m",
+            )
+        )
+        turn.translator.translate(
+            UserMessage(content=[ToolResultBlock(tool_use_id="toolu_read", content=[])])
+        )
+        await seed_read_of_an_image(svc, session_id)
+        await finish_turns(svc)
+
+        block = svc.session.active_streams()[0]["blocks"][0]
+        pointer = block["tool"]["result"]["image_refs"][0]
+        answer = await svc.history_image(
             pointer["session_id"],
             pointer["entry_uuid"],
             pointer["block"],

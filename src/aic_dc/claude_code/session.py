@@ -732,6 +732,24 @@ class EngineSession:
         owner.translator.note_permission_prompt(tool_use_id)
         return owner.request_id
 
+    def note_result_images(self, refs: list[dict[str, Any]]) -> None:
+        """Hand each picture pointer to the turn whose card it belongs to.
+
+        So :meth:`active_streams` replays the pictures to a browser that
+        reloads mid-turn. By ``tool_use_id``, because a background
+        subagent's card is on an older turn than the one in flight. A call
+        the drain has not read yet has no owner, and goes to the turn in
+        flight, which will read it. A retired turn is not replayed, so its
+        pointers are dropped.
+        """
+        for ref in refs:
+            tool_use_id = ref["tool_use_id"]
+            if tool_use_id in self._retired_keys:
+                continue
+            owner = self._owners.get(tool_use_id) or self._active_turn or self._live_wake()
+            if owner is not None:
+                owner.translator.note_result_images(tool_use_id, [ref])
+
     def _note_cli_stderr(self, line: str) -> None:
         """Receive one line of the CLI's own stderr.
 

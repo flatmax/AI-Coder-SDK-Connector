@@ -147,8 +147,9 @@ export function noteToolResultImages(panel, refs) {
 /**
  * The pointers to the pictures a card's tool answered with, always an array.
  *
- * A card rendered from the transcript carries them on its result. A live
- * card is matched by its id in the map `noteToolResultImages` fills.
+ * A card rendered from the transcript carries them on its result, and so
+ * does one replayed to a browser that reloaded mid-turn. A live card is
+ * matched by its id in the map `noteToolResultImages` fills.
  */
 export function toolResultImageRefs(panel, block) {
   const own = block?.result?.image_refs;

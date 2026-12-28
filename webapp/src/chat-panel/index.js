@@ -138,6 +138,7 @@ import {
   onRecognitionError,
   onDictationNotice,
   onTranscript,
+  restoreDraftImages,
   send,
 } from './input.js';
 import { PROPERTIES } from './properties.js';
@@ -475,6 +476,9 @@ export class ChatPanel extends RpcMixin(LitElement) {
     if (draft && !this._input) {
       this._input = draft;
     }
+    // The images attached to it arrive a moment later —
+    // they are in IndexedDB, which has no synchronous read.
+    restoreDraftImages(this);
     // Listen for view-subagents-requested events — dispatched by the
     // "View subagents (N)" affordance under a settled turn and by an
     // individual subagent row. The event is composed + bubbles so it
