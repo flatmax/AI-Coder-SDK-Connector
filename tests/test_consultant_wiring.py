@@ -308,12 +308,12 @@ class TestTheAnchorHookIsWiredLate:
     def test_the_pretooluse_matcher_is_registered(self, monkeypatch):
         _, hooks = self.wire(monkeypatch)
         assert "PreToolUse" in hooks
-        assert hooks["PreToolUse"][0].matcher == CONSULT_TOOL_MATCHER
+        assert hooks["PreToolUse"][-1].matcher == CONSULT_TOOL_MATCHER
 
     def test_the_bridge_is_resolved_when_the_hook_runs(self, monkeypatch):
         """Not when it is registered — at registration there is none."""
         service, hooks = self.wire(monkeypatch)
-        hook = hooks["PreToolUse"][0].hooks[0]
+        hook = hooks["PreToolUse"][-1].hooks[0]
         answer = asyncio.run(
             hook(
                 {

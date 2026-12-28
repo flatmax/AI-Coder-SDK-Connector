@@ -171,13 +171,15 @@ HOOK_EVENTS: dict[str, tuple[str, str]] = {
     "PostToolUse": (HANDLED, "broadcasts the write and queues re-indexing"),
     "PreToolUse": (
         HANDLED,
-        "registered on the two Antigravity tools alone, and it decides "
-        "nothing: it copies down the tool_use_id so a consultation can "
-        "render inside the card that spawned it (AG-28), which is the one "
-        "fact an in-process MCP handler is never told. The veto half stays "
-        "declined — a pre-tool veto is a permission decision and "
-        "can_use_tool is where AIC-DC makes those, so a decision returned "
-        "here would shadow it and two gates would disagree",
+        "registered twice. On the two Antigravity tools it decides nothing: "
+        "it copies down the tool_use_id so a consultation can render inside "
+        "the card that spawned it (AG-28), which is the one fact an "
+        "in-process MCP handler is never told. On Bash it returns ask for "
+        "the commands acceptEdits would run without asking (CC-25), which "
+        "sends them to can_use_tool. The veto half stays declined — a "
+        "pre-tool veto is a permission decision and can_use_tool is where "
+        "AIC-DC makes those, so an allow or deny returned here would shadow "
+        "it and two gates would disagree",
     ),
     "PermissionRequest": (
         DECLINED,
@@ -447,15 +449,14 @@ def registered_hook_events() -> frozenset[str]:
     matcher updates this without touching :data:`HOOK_EVENTS`'s status by
     hand.
 
-    **Two shapes, because there are two kinds of registration.** The
-    unconditional events are keys of a dict literal. ``PreToolUse`` is
-    added afterwards under an ``if`` — it registers only when the session
-    has an Antigravity bridge to hand the id to (AG-28) — so its name
-    appears as a subscript on the assignment target instead. Reading only
-    the dict literal is what this function did until that branch existed,
-    and it silently reported *nothing* once the function stopped returning
-    a literal at all. Both forms are collected now, and the union is the
-    coverage: an event registered on any path is an event we handle.
+    **Two shapes are read.** Events registered always are keys of a dict
+    literal. An event added afterwards under an ``if`` appears as a
+    subscript on an assignment target instead, as ``PreToolUse`` did from
+    AG-28 until CC-25 made it unconditional. Reading only the dict literal
+    is what this function did before AG-28, and it silently reported
+    *nothing* once the function stopped returning a literal at all. The
+    union is the coverage: an event registered on any path is an event we
+    handle.
     """
     source = _module_source("hooks")
     if not source:

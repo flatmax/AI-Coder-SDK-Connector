@@ -604,6 +604,18 @@ describe('when a request arrives', () => {
     expect(body.textContent).toContain('a deny rule matched');
   });
 
+  it('shows a reason that arrives as plain text, on a command too', async () => {
+    // The SDK types `decision_reason` as a string. A hook that asks about a
+    // command in Accept edits explains itself through it.
+    publishRpc();
+    const el = mount();
+    await settle(el);
+    broadcast(execPayload({ decision_reason: 'Commands still ask in this mode.' }));
+    await settle(el);
+    expect(el.shadowRoot.querySelector('.why').textContent)
+      .toContain('Commands still ask in this mode.');
+  });
+
   it('never queues the same request twice', async () => {
     publishRpc();
     const el = mount();

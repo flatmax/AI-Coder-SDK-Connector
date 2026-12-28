@@ -341,9 +341,10 @@ Available hook events: `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `UserP
 The SDK defines `CanUseToolShadowedWarning`, emitted when a `PreToolUse` hook returns a decision
 that pre-empts the `can_use_tool` callback. This confirms hazard #1 in the origin brief and
 sharpens it: **a `PreToolUse` hook returning `"allow"` also skips `can_use_tool`**, not just
-`"deny"`. Our hooks must therefore be strictly observational — they broadcast and re-index, and
-never return a `permissionDecision`. Any future hook that needs to influence permissions must do it
-by feeding state into the `can_use_tool` callback, not by returning a decision.
+`"deny"`. Our hooks therefore broadcast and re-index, and never return either. A hook that needs to
+influence permissions must do it by feeding state into the `can_use_tool` callback. That is not
+possible for a call the callback never sees, so one hook returns `"ask"`, which sends the call there
+([CC-25](decisions.md#cc-25)).
 
 There is also a `PermissionRequest` hook event, which the origin brief does not mention. It is a
 better fit than `PreToolUse` for surfacing "a permission is being asked for" to the UI, because it

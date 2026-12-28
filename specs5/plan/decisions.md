@@ -812,3 +812,40 @@ rule is in [`../1-foundation/rpc-transport.md`](../1-foundation/rpc-transport.md
   the hostname is `lappy`. The log says which addresses work.
 - **Dictation does not work from the other machine**, and copying may not: browsers restrict both to
   secure contexts, and a plain-HTTP LAN page is not one.
+
+---
+
+<a id="cc-25"></a>
+
+## CC-25 — A hook asks about the shell commands `acceptEdits` would run **(user)**
+
+"Accept edits" says commands still ask. In that mode the CLI approves `mkdir`, `touch`, `rm`, `rmdir`,
+`mv`, `cp` and `sed` on paths inside the working directory by itself
+([its documentation](https://code.claude.com/docs/en/permission-modes)), so `can_use_tool` was never
+called and `rm -rf data` ran with no dialog. Reported as
+[issue 22](https://github.com/flatmax/AI-Coder-SDK-Connector/issues/22). `ask_for_file_commands` in
+`hooks.py` is a `PreToolUse` hook on `Bash` that answers `ask` for those seven in that mode, and for any
+redirect into a file: the CLI also ran `echo x > notes.txt` unasked.
+
+**Why this may break "no hook returns a decision".** That rule exists because `allow` and `deny` skip
+the callback. `ask` sends the call to it.
+
+**Why not correct the wording instead.** The user chose the mode to stop approving diffs they can read
+afterwards. A deleted folder that git did not hold cannot be read afterwards.
+
+**Why not ask about every command.** A hook's `ask` forces a prompt past allow rules and past the CLI's
+read-only commands. `ls` would open a dialog, and so would a command the user chose to always allow.
+That is the click-through of [R-12](risks.md#r-12--the-permission-dialog-becomes-a-click-through).
+
+**Consequences:**
+
+- **An "always allow" rule for one of the seven has no effect in this mode**, nor for a command
+  redirected into a file, such as `npm test > out.log`. The dialog's reason says so.
+- **It asks too often rather than too seldom.** It searches for the word, so `grep rm notes.txt` asks.
+  An unreadable payload asks. `sed -n '1,40p' file` is let through.
+- **The list is the CLI's, copied.** A command added to it upstream runs unasked until it is added
+  here.
+- **A quoted `>` is not a redirect, but only while the quoting is simple.** After a comment, a heredoc or
+  `$(`, every `>` asks except into `/dev/null` or another descriptor.
+- **PowerShell is not covered.** With that tool enabled the CLI also approves `Set-Content`,
+  `Add-Content`, `Clear-Content` and `Remove-Item`. Nothing in the app knows the tool yet.

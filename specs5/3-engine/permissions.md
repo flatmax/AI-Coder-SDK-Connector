@@ -34,8 +34,9 @@ user switches to `acceptEdits` — nothing errors, the transcript just goes quie
 Corollaries:
 
 - AIC⚡DC does not set `allowed_tools`. Allow rules approve before the callback runs.
-- AIC⚡DC's hooks never return a `permissionDecision`. The SDK emits `CanUseToolShadowedWarning` when
-  a hook pre-empts the callback; if that warning appears, a hook has overstepped.
+- AIC⚡DC's hooks never return `allow`, `deny` or `defer`. The SDK emits `CanUseToolShadowedWarning`
+  when a hook pre-empts the callback; if that warning appears, a hook has overstepped. One hook returns
+  `ask`, which sends a call *to* the callback: see [Permission Mode](#permission-mode).
 - Some tools always reach the callback regardless of mode: `AskUserQuestion`, MCP tools marked as
   requiring user interaction, and organisation-`ask` connector tools. In `dontAsk` mode these are
   denied without invoking the callback.
@@ -125,6 +126,13 @@ switched live via `set_permission_mode()` without reconnecting.
 | `dontAsk` | Nothing asks. Interaction-required tools are denied rather than prompted. |
 | `bypassPermissions` | Nothing asks and nothing is denied. Presented with an explicit warning and never the default. |
 | `auto` | Engine-chosen posture per call. |
+
+**"Commands still ask" is ours to keep.** In `acceptEdits` the CLI approves `mkdir`, `touch`, `rm`,
+`rmdir`, `mv`, `cp` and `sed` inside the working directory by itself, and redirects such as
+`echo x > notes.txt`. A `PreToolUse` hook on `Bash` answers `ask` for those seven and for any redirect
+into a file in this mode, and the dialog says why it opened
+([decisions § CC-25](../plan/decisions.md#cc-25)). `sed -n '1,40p' file` only prints and is not asked
+about. Reading a file that way asks no more often here than in `default`.
 
 The active mode is always visible, not buried in settings — a user who cannot tell at a glance
 whether the agent can write files has lost the thread. Mode changes are broadcast to all clients and
@@ -220,8 +228,8 @@ prompts-per-turn metric that tells us whether the tiering above is working (see
 ## Invariants
 
 - `can_use_tool` is the only ask path; tool display never depends on it firing.
-- No AIC⚡DC hook ever returns a `permissionDecision`; `CanUseToolShadowedWarning` never appears in
-  our logs.
+- No AIC⚡DC hook ever returns a `permissionDecision` other than `ask`; `CanUseToolShadowedWarning`
+  never appears in our logs.
 - `allowed_tools` is never set by AIC⚡DC.
 - Every permission request resolves exactly once — by a localhost decision, by a stopped turn, by
   the end of its turn, by the end of the subagent that made it, by the no-localhost deadline, or by

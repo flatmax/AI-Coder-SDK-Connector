@@ -29,8 +29,9 @@ goes quiet about file writes.
 - **Display** comes from the message stream (`ToolUseBlock` / `ToolResultBlock`) and the
   `PreToolUse` hook. Always fires, regardless of permission mode.
 - **Asking** comes from `can_use_tool`, and only from there.
-- Our hooks are strictly observational: they never return `permissionDecision`. This is an invariant
-  in [`../3-engine/tool-surface.md`](../3-engine/tool-surface.md).
+- Our hooks never return a `permissionDecision` other than `ask`, which cannot skip the callback
+  ([CC-25](decisions.md#cc-25)). This is an invariant in
+  [`../3-engine/tool-surface.md`](../3-engine/tool-surface.md).
 - Do not put gated tools in `allowed_tools`.
 
 **Tripwire:** a test that runs the same scripted turn under `default` and `acceptEdits` and asserts

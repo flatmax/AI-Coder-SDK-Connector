@@ -2954,9 +2954,11 @@ class TestBridgeWiring:
         assert list(wired.session._mcp_servers) == [SERVER_NAME, PEER_SERVER_NAME]
         assert SERVER_NAME == "aic-dc"
 
-    def test_the_two_observational_hooks_are_the_whole_subscription(self, wired):
-        """Nothing that could decide anything — see hooks.py's invariant."""
-        assert sorted(wired.session._hooks) == ["PostToolUse", "PreCompact"]
+    def test_the_three_hook_events_are_the_whole_subscription(self, wired):
+        """Nothing that could take a dialog away — see hooks.py's invariant."""
+        assert sorted(wired.session._hooks) == [
+            "PostToolUse", "PreCompact", "PreToolUse",
+        ]
 
     def test_the_bridge_and_the_reindex_share_one_flush(self, wired):
         """A tool that flushed a different queue than the hook fills would
@@ -2984,7 +2986,9 @@ class TestBridgeWiring:
         # The peer tools are their own server and do not go down with it.
         assert list(svc.session._mcp_servers) == ["aic-dc-peer"]
         # And the hook half is unaffected: one failure is not the other's.
-        assert sorted(svc.session._hooks) == ["PostToolUse", "PreCompact"]
+        assert sorted(svc.session._hooks) == [
+            "PostToolUse", "PreCompact", "PreToolUse",
+        ]
         assert "fall back to Glob/Grep/Read" in caplog.text
         # And the browser is told, not just the log. `mcp-bridge.md`
         # § Availability and Degradation: "the session continues without it
@@ -3019,9 +3023,10 @@ class TestBridgeWiring:
         assert svc.session._mcp_servers is not None
         assert "will not follow the agent's writes" in caplog.text
         assert svc.session.health.degradations == [
-            "The post-write re-index hook did not start, so the file tree and "
-            "the symbol map will not follow the agent's writes — refresh them "
-            "by hand after it edits files."
+            "The hooks did not start, so the file tree and the symbol map "
+            "will not follow the agent's writes — refresh them by hand after "
+            "it edits files. In Accept edits, commands such as rm, cp and sed "
+            "will run without asking."
         ]
 
     def test_both_halves_failing_reports_both_losses(
@@ -3050,11 +3055,11 @@ class TestBridgeWiring:
         # Unordered on purpose: the claim is that both losses are named,
         # and the order they are built in is not a promise to the reader.
         # It changed once already, when AG-28 moved the consultant mount
-        # ahead of the hooks so a session without one registers no
-        # `PreToolUse`.
+        # ahead of the hooks so a session without one does not register
+        # the hook that watches it.
         reported = svc.session.health.degradations
         assert len(reported) == 2
-        assert any("re-index hook" in line for line in reported)
+        assert any("hooks did not start" in line for line in reported)
         assert any("repo tools" in line for line in reported)
 
     def test_a_session_that_started_whole_reports_no_loss(self, wired):

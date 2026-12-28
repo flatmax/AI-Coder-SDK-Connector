@@ -78,13 +78,15 @@ transcript is never unsure whether they are reading a conclusion or a deliberati
 
 ## Hooks
 
-AIC⚡DC registers hooks for **observation only**. They broadcast, re-index, and record. They never
-return a `permissionDecision` — a `PreToolUse` hook returning `allow` skips `can_use_tool`
-entirely, which would silently disable the permission dialog.
+AIC⚡DC registers hooks for **observation**, with one exception. They broadcast, re-index, and record.
+They never return `allow` or `deny` — a `PreToolUse` hook returning `allow` skips `can_use_tool`
+entirely, which would silently disable the permission dialog. The exception returns `ask`, which can
+only add a dialog: it covers the shell commands `acceptEdits` would run unasked
+([decisions § CC-25](../plan/decisions.md#cc-25)).
 
 | Hook | AIC⚡DC uses it to |
 |---|---|
-| `PreToolUse` | Create the tool card immediately; start a timer for the duration display. |
+| `PreToolUse` | Create the tool card immediately; start a timer for the duration display. On `Bash`, ask about the file commands and redirects `acceptEdits` would run. |
 | `PostToolUse` | Detect file changes → broadcast, re-index, refresh the viewer. The main reaction point. |
 | `PostToolUseFailure` | Mark the card failed and surface the error; expand it by default. |
 | `UserPromptSubmit` | Record the turn boundary — the request-ID mapping in the derived index, and the turn's own events in `events.jsonl`. **Not** used to inject context — see [decisions § CC-6](../plan/decisions.md#cc-6--the-indexes-reach-claude-code-as-mcp-tools-not-as-prompt-text). |
@@ -181,7 +183,7 @@ back, so the row explains itself instead
 
 - Tool cards are created from the message stream and `PreToolUse`, never from `can_use_tool`; the
   rendered card count for a given turn is independent of permission mode.
-- No AIC⚡DC hook returns a `permissionDecision`.
+- No AIC⚡DC hook returns a `permissionDecision` other than `ask`.
 - Every tool card reaches a terminal state (succeeded, failed, denied) or is explicitly marked
   abandoned when a turn is interrupted; no card stays pending forever.
 - `tool_use_id` is the only correlation key between a call and its result.

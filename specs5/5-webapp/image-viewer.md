@@ -32,7 +32,7 @@ function, so the formats the app draws are defined in one place.
 
 The working-tree file is read with `Repo.get_file_base64`. The SVG viewer, the markdown preview and the
 tool-card thumbnails use the same read. It reads inside the repository root and nowhere else. An image
-outside the repository, opened from a file chip in the chat, is read with `Repo.get_outside_image`
+outside the repository, opened from a file chip or an image path in the chat, is read with `Repo.get_outside_image`
 instead (2026-12-26), which reads images only and refuses collaboration participants
 ([chat.md § Image Paths](chat.md#image-paths)).
 

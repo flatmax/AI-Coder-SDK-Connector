@@ -1,4 +1,5 @@
-// An absolute image path written in the chat previews its picture on hover.
+// An absolute image path written in the chat previews its picture on hover,
+// and opens it on click.
 //
 // image-paths.test.js covers which text is marked; this covers the panel:
 // that the marked path is drawn in the messages the user reads, and that
@@ -14,6 +15,8 @@
 //      or scrolling. Moving within the path does not take it down.
 //   4. **A picture outside the repository shows too**, by its absolute path.
 //   5. **A path that cannot be shown says why** instead of doing nothing.
+//   6. **Clicking the path opens the picture**, in the repository or out of
+//      it, but not when the click ends a drag that selected the path.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -138,6 +141,46 @@ describe('an image path in the chat', () => {
     expect(peek(panel).querySelector('img')).toBeNull();
     expect(peek(panel).querySelector('figcaption').textContent)
       .toBe(`${outside}: ${reason}`);
+  });
+
+  describe('clicked', () => {
+    let navigate;
+
+    beforeEach(() => {
+      navigate = vi.fn();
+      window.addEventListener('navigate-file', navigate);
+    });
+
+    afterEach(() => window.removeEventListener('navigate-file', navigate));
+
+    it.each([
+      ['outside the repository', '/var/tmp/deckh/pictures/front.png'],
+      ['inside it', PIC],
+    ])('opens a picture %s', async (_where, path) => {
+      const panel = await panelWith([
+        {
+          role: 'assistant',
+          blocks: [
+            { block_id: 'b0', kind: 'text', content: `The print is \`${path}\`.`, done: true },
+          ],
+        },
+      ]);
+      paths(panel)[0].click();
+      expect(navigate).toHaveBeenCalledOnce();
+      expect(navigate.mock.calls[0][0].detail).toEqual({ path });
+    });
+
+    it('opens nothing when the click ends a selection of the path', async () => {
+      const panel = await panelWith([{ role: 'user', content: `Look at ${PIC}` }]);
+      const [path] = paths(panel);
+      root(panel).getSelection = () => ({
+        toString: () => PIC,
+        anchorNode: path.firstChild,
+        focusNode: path.firstChild,
+      });
+      path.click();
+      expect(navigate).not.toHaveBeenCalled();
+    });
   });
 
   it('leaves other hovers alone', async () => {

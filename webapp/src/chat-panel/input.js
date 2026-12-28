@@ -1487,7 +1487,7 @@ export function hasUnreadLiveMessages(panel) {
 
 /**
  * Single click listener on the messages
- * container — event delegation for three kinds of
+ * container — event delegation for four kinds of
  * target:
  *
  *   1. `.file-mention` inside assistant prose —
@@ -1500,6 +1500,9 @@ export function hasUnreadLiveMessages(panel) {
  *   3. `.edit-file-path` inside an edit-block
  *      card — navigate to the file in the diff
  *      viewer, scrolling to the edit anchor.
+ *   4. `.image-path`, an absolute image path — open
+ *      the picture in the image viewer, inside the
+ *      repository or out of it.
  *
  * Delegation pattern rather than per-span
  * handlers so lit-html's template diffing
@@ -1543,6 +1546,21 @@ export function onMessagesClick(panel, event) {
         }),
       );
     }
+    return;
+  }
+
+  // Absolute image path. The shell shortens a path inside the
+  // repository to its repo-relative name (`onNavigateFile`).
+  const imagePath = target.closest('.image-path');
+  if (imagePath) {
+    const path = imagePath.getAttribute('data-image-path');
+    // Dragging across the path to copy it ends in a click too.
+    if (!path || getSelectedTextWithin(panel, imagePath)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    window.dispatchEvent(
+      new CustomEvent('navigate-file', { detail: { path }, bubbles: false }),
+    );
     return;
   }
 

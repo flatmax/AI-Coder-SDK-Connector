@@ -2086,9 +2086,9 @@ export const STYLES = css`
   }
 
   /* Absolute image paths — hovering one previews the picture
-   * (onImagePathOver in tool-images.js). Not a link: a dotted
-   * underline says "there is more here" without promising a
-   * click, and the text keeps its own colour, in code or not. */
+   * (onImagePathOver in tool-images.js) and clicking it opens
+   * the image viewer (onMessagesClick in input.js). The text
+   * keeps its own colour, in code or not. */
   .image-path {
     text-decoration: underline dotted;
     text-underline-offset: 2px;
