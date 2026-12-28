@@ -26,6 +26,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { resetRepoRoot, setRepoRoot } from '../repo-path.js';
 import { renderSubagentRow, renderToolCard } from './block-render.js';
+import { applyReplayBlocks, makeTurnBlocks } from './blocks.js';
 import {
   blockImagePaths,
   hideImagePeek,
@@ -419,6 +420,20 @@ describe('a card whose tool answered with a picture', () => {
 
   const hover = (host, type) =>
     host.querySelector('.tool-summary').dispatchEvent(new MouseEvent(type));
+
+  it('still shows it on a card replayed after a mid-turn reload', () => {
+    // A reloaded page starts with an empty pointer map: `toolResultImages`
+    // went to the page before it. The replayed card carries the pointer.
+    const { tool, result } = readCard();
+    const turn = makeTurnBlocks();
+    applyReplayBlocks(turn, [
+      { block_id: 'toolu_read', kind: 'tool', seq: 0, tool: { ...tool, status: 'ok', result } },
+    ]);
+    const panel = stubPanel({ _activeTabId: 'main', _imageRefData: new Map() });
+    expect(toolResultImageRefs(panel, turn.blocks[0])).toEqual([REF]);
+    const summary = drawCard(panel, turn.blocks[0]).querySelector('.tool-summary');
+    expect(summary.classList.contains('has-image-peek')).toBe(true);
+  });
 
   it('previews it on hovering the summary, read by pointer once', async () => {
     const panel = stubPanel({ _activeTabId: 'main', _imageRefData: new Map() });

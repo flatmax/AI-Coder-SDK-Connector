@@ -247,13 +247,16 @@ and the picture in the result had been flattened to text.
   subagent's tool results are announced too, since `history_image` searches the subagent transcripts
 - **Restored, the pointers are on the result.** `history_load` adds `image_refs` to a tool result that
   had pictures, and only then. A text-only result has no such key, like a live one
+- **Replayed mid-turn, they are on the result too** (2026-12-28). A page reloaded while the turn runs
+  missed `toolResultImages`, and the live map died with the old page. So the mirror's observer also hands
+  the pointers to the turn that owns the card, and the blocks in `active_streams` carry the same
+  `image_refs`. A background subagent's picture goes to the older turn that spawned it. Before this, the
+  pictures vanished on a reload and came back only once the turn had ended and the page was loaded again
 
 What it does not do:
 
-- **A client that reconnects mid-turn shows no pictures on that turn's cards** until the session is next
-  loaded from the transcript (a page reload or a resume). The in-flight blocks a reconnect replays come
-  from the turn translator, which never sees the reply entry's uuid. The live map is the panel's own and
-  does not survive a reload
+- **A picture a background subagent reads while no turn is in flight is not announced**, so its card shows
+  none until the session is loaded from the transcript ([../next.md](../next.md) § C16)
 - **A subagent row's hover shows the pictures its calls wrote, not those they read**
 - **No enlargement beyond the lightbox**, and no opening a read picture in the image viewer. The viewer
   reads files in the repository, and these pictures are transcript bytes

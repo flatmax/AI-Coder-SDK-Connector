@@ -364,6 +364,8 @@ ToolResultPayload:
     full_bytes: integer
     duration_ms: integer
     files_modified: list[string] // paths this call changed, empty for read-only tools
+    image_refs: list[object]     // pointers to pictures the tool answered with; absent when there
+                                 // are none, or their transcript entry is not written yet
 ```
 
 `status: "error"` results are expanded by default in the UI; the flag is what the frontend keys on.

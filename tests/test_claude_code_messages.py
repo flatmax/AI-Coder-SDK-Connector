@@ -1465,6 +1465,35 @@ class TestToolCards:
         assert block["kind"] == "tool"
         assert block["tool"]["status"] == "ok"
         assert block["tool"]["result"]["preview"] == "ok"
+        # Like a restored card: the key is there only when a picture is.
+        assert "image_refs" not in block["tool"]["result"]
+
+    @pytest.mark.parametrize("entry_first", [False, True])
+    def test_replayed_card_points_at_the_pictures_it_answered_with(
+        self, translator, entry_first
+    ):
+        """A browser that reloads mid-turn missed `toolResultImages`, so the
+        card it replays carries the pointers — whichever of the transcript
+        entry and the result came first."""
+        ref = {"session_id": "s", "entry_uuid": "u", "block": 0, "item": 0,
+               "media_type": "image/png", "tool_use_id": "toolu_1"}
+        self._use(translator)
+        reply = UserMessage(content=[ToolResultBlock(tool_use_id="toolu_1", content="ok")])
+        if entry_first:
+            translator.note_result_images("toolu_1", [ref])
+            translator.translate(reply)
+        else:
+            sent = translator.translate(reply)[0].payload
+            translator.note_result_images("toolu_1", [ref])
+            # The event already sent is not changed behind its reader's back.
+            assert "image_refs" not in sent
+        # A retried mirror batch must not draw the picture twice.
+        translator.note_result_images("toolu_1", [dict(ref)])
+        block = next(
+            b for b in translator.rendered_blocks() if b["block_id"] == "toolu_1"
+        )
+        assert block["tool"]["result"]["image_refs"] == [ref]
+        assert block["tool"]["result"]["preview"] == "ok"
 
     def test_tool_calls_are_counted(self, translator):
         self._use(translator, id="toolu_1")

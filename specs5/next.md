@@ -1122,15 +1122,18 @@ which made clicking an image row work and left these two as they were. Both are 
   it, so it can use the ordinary gesture list. Whether `agy`'s read takes an image is unmeasured. Do
   not claim it does for that engine without checking
 
-**C16 — A tool card's pictures are missing in three places.** *Open. Found 2026-12-13 while building
+**C16 — A tool card's pictures are missing in some places.** *Three open, one built. Found 2026-12-13 while building
 § Tool Result Images ([`5-webapp/chat.md`](5-webapp/chat.md#tool-result-images)), which previews the
 pictures a `Read` or a screenshot answered with on the card's summary.*
 
-- **A mid-turn reconnect loses them for that turn.** The pointers live in the panel's map, filled by
-  `toolResultImages`, and the blocks a reconnect replays come from the turn translator, which never
-  sees the reply entry's uuid. They come back the next time the session is loaded from the transcript.
-  The fix is to put the pointers on the replayed blocks, from the mirror, when the reply has been
-  written
+- **A mid-turn reconnect loses them for that turn.** ✅ *Built 2026-12-28*, after a page refresh was
+  reported to lose them. The mirror's observer hands the pointers to the turn that owns the card
+  (`EngineSession.note_result_images`), and the replayed block carries them as `image_refs`
+- **A background subagent's are missing while no turn is in flight.** *Found 2026-12-28 by reading, not
+  seen live.* `_on_entries_mirrored` stops when `active_request_id` is None, and it is None once main's
+  turn has settled, although the subagent's cards are still on screen. The check is there so that a
+  resume or an import replaying old entries announces nothing. Asking whether a live turn owns the
+  `tool_use_id` would tell the two apart
 - **A subagent row's hover shows only the pictures its calls wrote.** Pictures it read are in its
   transcript and already announced live. `subagent-activity` does not collect them
 - **agy cards have none.** `history_image` takes `item` on both engines. agy's history neither builds
