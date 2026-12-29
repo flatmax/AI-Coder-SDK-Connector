@@ -900,9 +900,14 @@ class PeerConversations:
             return f"{peer_name}'s user"
         return by
 
-    def dismiss(self) -> None:
-        """Forget the ended record once the browser has shown it."""
+    async def dismiss(self) -> None:
+        """Forget the ended record once the browser has shown it.
+
+        Broadcasts even with nothing to forget: the banner closes only on
+        `peerChanged`, so a window still drawing one must hear about it.
+        """
         self._ended = None
+        await self._changed()
 
     # ------------------------------------------------------------------
     # Tools

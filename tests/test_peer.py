@@ -234,6 +234,22 @@ class TestConversation:
         assert responder.state()["ended_by"] == "caller"
         assert responder.state()["previous_session_id"] == "old-session"
 
+    async def test_dismissing_the_ended_banner_tells_every_browser(self, pair):
+        """The banner closes on `peerChanged` alone, so clearing the record
+        without broadcasting left the ✕ doing nothing until a reload."""
+        caller, responder, _host, caller_events, responder_events = pair
+        ask = asyncio.create_task(caller.ask("repo2", "hi"))
+        await consent(responder)
+        await ask
+        await caller.end_calling("caller")
+        await wait_for(lambda: (responder_events.last() or {}).get("status") == "ended")
+        assert caller_events.last()["status"] == "ended"
+
+        for side, events in ((responder, responder_events), (caller, caller_events)):
+            await side.dismiss()
+            assert side.state() is None
+            assert events.last() is None
+
     async def test_denied(self, pair):
         caller, responder, host, *_ = pair
         ask = asyncio.create_task(caller.ask("repo2", "hi"))

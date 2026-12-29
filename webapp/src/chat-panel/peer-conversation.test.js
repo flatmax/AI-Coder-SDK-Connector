@@ -130,6 +130,27 @@ describe('the responder', () => {
     expect(dismiss).toHaveBeenCalled();
   });
 
+  it('closes the ended banner on the push that answers its ✕', async () => {
+    const dismiss = vi.fn().mockImplementation(async () => {
+      pushEvent('peer-changed', { state: null });
+      return { status: 'dismissed' };
+    });
+    publishFakeRpc({ 'ClaudeCodeService.peer_dismiss': dismiss });
+    const panel = mountPanel({ rpcConnected: true });
+    await settle(panel);
+    await peerState(panel, {
+      role: 'responder',
+      status: 'ended',
+      peer: { repo_name: 'repo1', repo_root: '/home/u/repo1' },
+      ended_by: 'caller',
+    });
+
+    q(panel, '.peer-dismiss').click();
+    await settle(panel);
+    expect(dismiss).toHaveBeenCalled();
+    expect(q(panel, '.peer-banner')).toBeNull();
+  });
+
   it('a reload mid-conversation draws the same thing from the snapshot', async () => {
     publishFakeRpc({});
     const panel = mountPanel({ rpcConnected: true });
