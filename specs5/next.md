@@ -1443,6 +1443,12 @@ decision that parked them.
 - **Option B — a session-lifetime pump, or per-translator routing.** The alternative to the drain the
   background-subagent fix built on. Left open deliberately; the agreement was to watch for the chosen
   approach's residual mis-attribution first and take B only if it shows up. Nothing has shown up.
+- **Two instances in one folder — deferred by the user (2026-12-29), to be picked up another time.** The
+  use is a business-planning instance beside a coding one in the same repo. The recommended design has the
+  second instance ask the first, over the existing peer channel, which session it has open and whether it
+  is busy. Until then a second instance opens the first one's live conversation, and a git worktree is the
+  safe way to run two. Design, the options it beat, and what it does not solve:
+  [`known-issues.md`](known-issues.md), the entry beginning *Starting a second instance on the same repo*.
 
 ---
 

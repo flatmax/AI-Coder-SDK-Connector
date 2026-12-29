@@ -263,8 +263,56 @@ Found 2026-11-06. Ports probe upward so it starts cleanly, nothing detects the f
 is the live one. The worse half is that review, `commit_all` and `reset_to_head` are guarded against a
 running turn only in the browser (`stream-gate.js`), so a second instance's UI cannot see the first one's
 turn: `commit_all` sweeps up its half-finished edits, `reset --hard` destroys them, and entering review
-moves the tree under it. Read, not run. Worktrees avoid all of it, by the code's own keying, and that is
-also untested — see the decision pending on parallel sessions, which has no entry in `next.md` yet.
+moves the tree under it. Read, not run. Worktrees avoid all of it, by the code's own keying, partly
+confirmed below. Deferred on 2026-12-29 with a design; see [`next.md`](next.md) § E and the end of this entry.
+
+**Partly run 2026-12-29**, in a throwaway repo, after the user asked to run a business-planning instance
+beside a coding one in the same repo. *Same folder:* with one transcript in the store, a second store
+over the same root offers that session as the one to resume, so the first half above is confirmed.
+*Worktree:* two instances started side by side, each with its own `.aic-dc/`; the second had no session
+to resume, and a `git add -A` and commit in the worktree left the first checkout's half-finished edit
+alone. **Not covered:** no engine turn was sent in either, and the `commit_all`, `reset_to_head` and review
+half is still read rather than run.
+
+**Deferred, not built:** running two instances in one *folder*. Sized 2026-12-29 by reading. The user asked for the
+peer version to be written down and picked up another time; nothing has been built and no option is approved.
+
+- **Ask the other instance over the peer channel (recommended; the user's suggestion, 2026-12-29).** Keep one
+  `.aic-dc/`. Transcripts are one file per session, `events.jsonl` is append-only and keyed by session, and
+  the index and doc cache rebuild, so the only things two instances must not share are a session and a
+  tree-wide git operation. Every live instance already writes a peer record naming its root, pid, port
+  and token, whatever its master engine (`main.py`, at `peer.start()`; the peer spec's § Discovery says Claude
+  only and is out of date). `PeerConversations.peers()` drops records on its own root, so they need a
+  lookup of their own. Needs:
+  - a third listener route, app to app, answering which session is on show, whether a turn is running and
+    whether a review is open. No dialog and no model turn. **Not `ask_peer`**, which needs the other user's
+    consent, is refused while that instance is busy, and replaces its session. It has to answer for the
+    master engine, where `_peer_busy` and `_visible_session_id` on the Claude service answer only for Claude;
+  - auto-resume that starts blank when a same-root peer is alive, and offers the newest session not on show there;
+  - resume and `history_delete` refusing a session on show in a peer;
+  - commit, reset and review refusing while a same-root peer has a turn running, and a turn refusing to
+    start while a peer has a review open;
+  - unique temp names in `history_index.py`, `session_store.py` and `doc_index/cache.py`, which all use a fixed
+    `.tmp`, and `tex_preview`, which deletes the other instance's directory.
+
+  Asking is not locking: there is a short gap between the answer and the act, two instances starting together
+  need a tie-break (the older record wins), and a live peer that does not answer has to count as busy.
+  An `flock` per session closes the gap but is more code and is absent on Windows.
+
+  It also does not separate the files. `commit_all` stages everything, so a commit from one instance while the
+  other is idle still takes the other's unfinished edits; the plan is a warning there, not a refusal. Rough
+  size: 500–800 lines with tests, a guess from reading, against 1,000–1,300 for the lock version. The listener
+  tests in `tests/test_peer.py` (`FakeHost`, `pair`) are the place to start.
+- **`--instance NAME`** with its own state directory. It needs the same check before commit, reset and review,
+  splits the history browser, and relies on the user remembering the flag. `ConfigManager.aic_dc_dir` is the
+  one source for most of it; `doc_index/cache.py` and `repo/tex_preview.py` build the path themselves.
+- **A second chat tab in one instance.** The largest: `ClaudeCodeService` holds one `EngineSession`, session-wide
+  events carry no session id, and the webapp's other tabs are read-only by design.
+
+None of the three stops an agent running `git add -A` or `git reset` through Bash. Only a worktree does, and it
+works today with no code change; a `CLAUDE.md` line telling agents to stage only their own files helps. An
+instance started before this lands can be seen but has no status route, and does not check before its own
+commit or reset, so both have to be restarted on the new version.
 
 ---
 
