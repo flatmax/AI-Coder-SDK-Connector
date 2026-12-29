@@ -630,3 +630,13 @@ on a Radeon 860M with recorded clips. **Still to check:**
 
 **Passed over:** CTranslate2's own ROCm wheels (GitHub releases, not PyPI). They are built for `gfx1150` and
 `gfx1151` but not this machine's `gfx1152`, and need the ROCm libraries.
+
+---
+
+**One release, up to three version strings.** Found 2026-12-29 while looking at the macOS runner failures.
+Each leg of the matrix in `.github/workflows/release.yml` runs *Compute version string* for itself, with
+its own clock, and the release tag takes one leg's answer. Legs that start in different minutes bake
+different versions. `2026.12.23-22.29-bb55c4d3` is tagged with the macOS leg's minute, but its Linux and
+Windows legs had finished before 22:29. A retried macOS job widens the gap to however long it waited. The SHA
+still matches, so a bug report can be traced. **Not fixed.** The fix is to compute the version once, in a
+job the matrix `needs`, and have every leg write that value.

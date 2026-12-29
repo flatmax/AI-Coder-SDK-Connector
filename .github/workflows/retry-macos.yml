@@ -1,0 +1,103 @@
+# Retry the Release workflow's macOS leg when GitHub had no machine for it.
+#
+# GitHub cancels a job that no hosted runner picks up within about 15
+# minutes. macOS arm64 is the label this happens to, and because the
+# release job needs every platform, one missing runner blocks the whole
+# release even though nothing in the build is broken.
+#
+# This re-runs the macOS job alone, never Linux or Windows: the
+# job-level rerun endpoint covers that job plus the jobs that depend on
+# it (Publish GitHub Release), and the other legs keep the artefacts
+# they already uploaded. A macOS job that did start and then failed is a
+# real failure and is left red.
+#
+# It waits for each retry in one job instead of relying on the retry's
+# completion to trigger this workflow again: GitHub's docs do not say
+# whether a run re-run with GITHUB_TOKEN emits workflow_run. Hence
+# `run_attempt == 1` below, so a second copy cannot start if it does.
+#
+# workflow_run only fires for a workflow file on the default branch, so
+# edits here take effect once they are on master.
+
+name: Retry macOS
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions:
+  actions: write  # re-run a job
+  checks: read    # read the annotation saying why it was cancelled
+
+jobs:
+  retry:
+    name: Retry macOS build
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Re-run the macOS job if no runner picked it up
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          MAX_RETRIES=3
+          run="repos/$REPO/actions/runs/$RUN_ID"
+
+          for ((retry = 1; retry <= MAX_RETRIES + 1; retry++)); do
+            jobs="$(gh api "$run/jobs?per_page=100")"
+
+            broken="$(jq -r '.jobs[]
+              | select(.name == "Build linux" or .name == "Build windows")
+              | select(.conclusion != "success") | .name' <<<"$jobs")"
+            if [ -n "$broken" ]; then
+              echo "Not retrying, another platform did not succeed: $broken"
+              exit 0
+            fi
+
+            job="$(jq -r '.jobs[]
+              | select(.name == "Build macos" and .conclusion != "success")
+              | .id' <<<"$jobs")"
+            if [ -z "$job" ]; then
+              echo "Not retrying, the macOS build is not what failed."
+              exit 0
+            fi
+            if ! gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message' \
+                | grep "was not acquired by Runner"; then
+              echo "Not retrying, the macOS job got a runner, so this is a real failure."
+              exit 0
+            fi
+
+            if ((retry > MAX_RETRIES)); then
+              echo "::error::No macOS runner after $MAX_RETRIES retries. Re-run the failed job by hand later."
+              exit 1
+            fi
+
+            # A newer merge already contains this one. Publishing this run
+            # after it would mark the older build as the latest release.
+            newest="$(gh api "repos/$REPO/actions/workflows/release.yml/runs?per_page=20" \
+              --jq '[.workflow_runs[] | select(.conclusion != "skipped") | .id] | max')"
+            if [ "$newest" != "$RUN_ID" ]; then
+              echo "Not retrying, release run $newest is newer."
+              exit 0
+            fi
+
+            attempt="$(gh api "$run" --jq '.run_attempt')"
+            echo "Retry $retry of $MAX_RETRIES: re-running macOS job $job"
+            gh api -X POST "repos/$REPO/actions/jobs/$job/rerun" --silent
+
+            until state="$(gh api "$run" --jq '"\(.run_attempt) \(.status) \(.conclusion)"')" \
+                && [[ "$state" == "$((attempt + 1)) completed "* ]]; do
+              sleep 60
+            done
+            echo "Attempt $state"
+            if [[ "$state" == *" success" ]]; then
+              exit 0
+            fi
+          done
