@@ -195,9 +195,15 @@ Adding the SDK added nine packages and changed the version of none — `doc_conv
 
 ### Release Workflow
 
-- GitHub Actions workflow triggers on release tag
+- GitHub Actions workflow triggers when a pull request is merged into `master`
 - Builds all platforms in parallel
 - Attaches all platform binaries to the GitHub Release
+- **A macOS job that no runner picked up is retried by itself**, up to three times
+  (`.github/workflows/retry-macos.yml`). GitHub cancels a job after about 15 minutes without a runner, and
+  the release needs every platform, so this blocked three releases in December 2026 with nothing wrong in
+  the build. Only the macOS job and the publish job re-run. A macOS job that got a runner and failed is not
+  retried, and neither is a run that a newer merge has overtaken, because publishing it late would mark an
+  older build as the latest release
 
 ## GitHub Pages Deployment
 

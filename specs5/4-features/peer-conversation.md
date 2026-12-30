@@ -216,6 +216,9 @@ turn: no browser sent the message, so the panel adopts the turn the way a reconn
 one. When it ends, the banner changes to say who ended it, with a
 link back to the previous session, and the composer comes back.
 
+**Dismissing.** The ended banner is server state, on either side. Its ✕ clears the record and broadcasts,
+and that broadcast is what closes the banner, in every window.
+
 ## Invariants
 
 - The responder never opens a connection to the caller.

@@ -3513,13 +3513,13 @@ class ClaudeCodeService:
         await self.peer.end_calling("caller")
         return {"status": "ended"}
 
-    def peer_dismiss(self) -> dict[str, Any]:
+    async def peer_dismiss(self) -> dict[str, Any]:
         """Forget the ended-conversation banner. **Localhost only**, because
         it clears the banner for every client."""
         restricted = self._check_localhost_only()
         if restricted is not None:
             return restricted
-        self.peer.dismiss()
+        await self.peer.dismiss()
         return {"status": "dismissed"}
 
     def _peer_available(self) -> bool:

@@ -1125,7 +1125,8 @@ and the run that produced two of three residues plus the process-lineage candida
 effort tier — which is the more interesting half of the measurement.
 
 **Mitigated the same day, by pinning — which is the opposite of what this entry first recommended.**
-`AgyConsultant.DEFAULT_MODEL` is `gemini-3.8-flash-high` as of 2026-09-09, at the user's decision.
+`AgyConsultant.DEFAULT_MODEL` was set to `gemini-3.8-flash-high` on 2026-09-09, at the user's decision,
+and to `gemini-4-hydrogen-high` on 2026-12-31, when the first was retired ([AG-R-40](#ag-r-40)).
 The first draft of this entry argued *"do not pin a model to fix this — the defect is silence, not
 inheritance"*, and that was wrong in a way worth keeping: it treated the vendor question and the
 depth question as separate, when on this surface **effort is baked into the model name**, so the one
@@ -1204,7 +1205,8 @@ had.
 - **A pin can go stale.** `gemini-3.8-flash-high` is a name read from `agy models` at 1.1.27 on one
   account. On a plan without that model, or after a rename, the consultation fails rather than
   silently downgrading — which is the right direction, and is the reason this is a note rather than
-  a fallback.
+  a fallback. **It happened:** 1.6.6 no longer offers that model, found 2026-12-31
+  ([AG-R-40](#ag-r-40)).
 
 **The timeout did not follow the model, until 2026-10-25.** Making the model a control left the
 bound a constant: `DEFAULT_TIMEOUT_SECONDS = 180.0` was sized for the Flash pin, so choosing Gemini 4
@@ -1215,8 +1217,9 @@ Those figures come from the user's research, **not from a measurement on this tr
 is now resolved per consultation, next to the model: a constructor number, then
 `engines.consultant_timeout_seconds` in `app.json`, then `timeout_for_model()`, which gives
 `SLOW_MODEL_TIMEOUT_SECONDS = 1200` to any id containing `argon` and 180s otherwise. `-high` alone is
-deliberately not a marker, because the pin is `gemini-3.8-flash-high`. An image consultation gets at
-least the text bound for its model. The Claude side does not cut it short: the bundled CLI (2.1.299)
+deliberately not a marker, because the pin was `gemini-3.8-flash-high`. The pin since 2026-12-31,
+`gemini-4-hydrogen-high`, keeps the 180s, which has not been measured against it. An image consultation
+gets at least the text bound for its model. The Claude side does not cut it short: the bundled CLI (2.1.299)
 defaults `MCP_TOOL_TIMEOUT` to 1e8 ms, and gives an in-process `sdk` server no idle timeout.
 
 What this does **not** do:
@@ -3630,7 +3633,7 @@ arrive.
 ---
 
 <a id="ag-r-40"></a>
-## AG-R-40 — `agy` 1.6.4 ignores the saved login in every root this app makes **(open 2026-12-28)**
+## AG-R-40 — `agy` 1.6.4 and later ignored the saved login in every root this app made **(closed 2026-12-31)**
 
 **Seen live, 2026-12-28.** `generate_image` failed twice, both times with *"agy exited before sending
 its init frame"*. The last image known to work was on 2026-12-12, on 1.5.29.
@@ -3644,15 +3647,37 @@ roots that differed only by that file, with the same keyring and session bus:
 - **Without it:** *"silent auth failed"*, exit 1
 - **With it:** *"ChainedAuth: authenticated via keyring"*, an init frame, exit 0
 
-**Reach.** Only `generate_image` was seen to fail. `second_opinion` uses the same ephemeral root, and
+**The same on 1.6.6, measured 2026-12-31**, after RAMPlatter reported three more failures. Two runs of
+each root through `roots.prepare` and `roots.environment`: without the file, exit 1 after 0.12 s and
+0.14 s; with it, *"authenticated via keyring"* and `init` after 3.39 s and 2.92 s. One thing changed:
+1.6.6 logs *"silent auth failed under unified login; refusing legacy OAuth fallback"* and exits at once,
+so the 60 s wait is gone.
+
+**Reach, as found on 2026-12-28.** Only `generate_image` was seen to fail. `second_opinion` uses the same ephemeral root, and
 `agy` as master uses `master_root`, which goes through the same `prepare`. Both probably fail the same
 way, and neither was tried.
 
-**What would close it:** `prepare` creates the empty file in the root when the user's own `~/.gemini` has
-it, and a test pins both cases. Copying the file's presence, rather than always creating it, keeps a
-machine that never signed in from claiming that it did. Then one live image, one second opinion and one
-`agy` master turn. The error should also say that sign-in failed, because the present one names a missing
-frame.
+**Closed by** `roots.mark_signed_in`, which `prepare` calls. It creates the empty file in the root when
+the user's own `~/.gemini` has it. Only the file's presence is copied, so a machine that never signed in
+does not claim that it did. The master root is checked at every start, so it picks the file up after an
+upgrade.
+
+**The error now gives the reason.** `AgySession.start` dropped the exit code and stderr. It now reports
+the exit code and the first line of the `result` frame's `error`, or the end of stderr if there is none,
+and says so when sign-in is what failed. The image path also names the root it kept, as the text path
+already did.
+
+**Checked live on 1.6.6, 2026-12-31**, in throwaway repositories: one `agy` master turn, one second
+opinion and one image, which was collected into a folder that did not exist yet. With the marker
+withheld, the error reads *"agy could not sign in, so it stopped before starting (exit code 1)"*.
+
+**Found by the new error: the consultant's built-in model was gone.** 1.6.6 refuses
+`gemini-3.8-flash-high`, then `consultant.DEFAULT_MODEL`, as *"not recognized as a known model"*. An
+install that sets `engines.consultant_model` was unaffected. One that does not had no working
+consultation. **Closed 2026-12-31**: the default is `gemini-4-hydrogen-high`, at the user's decision.
+`agy models` lists it on 1.6.6, and a second opinion on a fresh config folder with no model chosen
+answered. The name will go stale again when the vendor retires it, and nothing checks for that before a
+consultation fails.
 
 **Running without a login is not the fix.** The model is on Google's servers, so `agy` needs either the
 account or a key:
@@ -3665,4 +3690,5 @@ account or a key:
   billing is charged per use, on top of the subscription `agy` was chosen to reach
   ([AG-16](decisions.md#ag-16))
 
-**Tripwire:** *"exited before sending its init frame"* after about 60 s, while `agy` in a terminal works.
+**Tripwire:** *"agy could not sign in"* while `agy` in a terminal works. The vendor has then changed
+what it needs in `HOME` again. Compare a root from `prepare` with the user's own `~/.gemini`.

@@ -62,6 +62,7 @@ import json
 import logging
 import shutil
 import time
+from collections import deque
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -115,6 +116,17 @@ PRINT_TIMEOUT = "12h"
 #: A stop that has not landed in ten seconds is not a slow stop.
 STOP_OVERDUE_SECONDS = 10.0
 
+#: How many of ``agy``'s last stderr lines are kept for an error message, and
+#: how much of the vendor's own words one message quotes. Short, because the
+#: consultant cuts an error at 400 characters.
+STDERR_TAIL_LINES = 5
+VENDOR_QUOTE_CHARS = 200
+
+#: How long an ``agy`` that closed its stdout before ``init`` gets to exit and
+#: finish its stderr. A bound and not a wait to the end, because ``agy`` starts
+#: a background updater that can hold the pipe open after it has gone.
+EARLY_EXIT_GRACE_SECONDS = 2.0
+
 
 class AgyNotInstalledError(RuntimeError):
     """``agy`` is not on PATH. A named failure rather than a traceback."""
@@ -164,6 +176,15 @@ def _tool_names(init: Any) -> frozenset[str]:
     return frozenset(found)
 
 
+def _result_error(frame: dict[str, Any]) -> str:
+    """The first line of a ``result`` frame's ``error``, or ``""``."""
+    result = unwrap(frame, "result")
+    error = result.get("error") if isinstance(result, dict) else None
+    if not isinstance(error, str) or not error.strip():
+        return ""
+    return " ".join(error.strip().splitlines()[0].split())
+
+
 class AgySession:
     """A conversation held open across turns.
 
@@ -201,6 +222,10 @@ class AgySession:
         #: from where the files ended up.
         self._config_root = Path(config_root) if config_root else None
         self._proc: Any = None
+        #: The end of what ``agy`` wrote to stderr, and the task reading it.
+        #: See :meth:`_early_exit_reason`.
+        self._stderr_tail: deque[str] = deque(maxlen=STDERR_TAIL_LINES)
+        self._stderr_task: asyncio.Future[None] | None = None
         self._conversation_id: str | None = None
         #: The tool names ``agy`` advertised in its ``init`` frame. See
         #: :attr:`advertised_tools`.
@@ -395,17 +420,24 @@ class AgySession:
 
         # stderr is drained continuously rather than read at the end: a
         # full pipe blocks the child, and agy is chatty enough on stderr to
-        # fill one. The output is logged, never parsed.
-        asyncio.ensure_future(self._drain_stderr())
+        # fill one. The output is logged, and its last lines are kept for
+        # `_early_exit_reason`.
+        self._stderr_tail.clear()
+        self._stderr_task = asyncio.ensure_future(self._drain_stderr())
 
+        vendor_error = ""
         try:
             async with asyncio.timeout(INIT_TIMEOUT_SECONDS):
                 while True:
                     frame = await self._read_frame()
                     if frame is None:
-                        raise RuntimeError(
-                            "agy exited before sending its init frame"
-                        )
+                        reason = await self._early_exit_reason(vendor_error)
+                        # Closed like the failures below, so that a dead
+                        # process does not leave `started` true.
+                        await self.close()
+                        raise RuntimeError(reason)
+                    # A run that fails this early still sends a `result`.
+                    vendor_error = _result_error(frame) or vendor_error
                     init = unwrap(frame, "init")
                     if init is not None or frame.get("event") == "init":
                         self._conversation_id = str(
@@ -476,13 +508,56 @@ class AgySession:
             if isinstance(frame, dict):
                 return frame
 
+    async def _early_exit_reason(self, vendor_error: str) -> str:
+        """Why ``agy`` went away before ``init``, as one line for a person.
+
+        This said only that no ``init`` frame came, and the exit code and
+        stderr went to the debug log. So a failed sign-in read as a protocol
+        fault ([AG-R-40](../../../specs5/plan-ag/risks.md#ag-r-40)).
+
+        ``vendor_error`` is the ``error`` of a ``result`` frame that came
+        instead of ``init``, and it is quoted ahead of stderr. Both carry the
+        reason, but a refused model's stderr ends in the list of every other
+        model, so the end of it is not the reason.
+        """
+        waiting = {asyncio.ensure_future(self._proc.wait())}
+        if self._stderr_task is not None:
+            waiting.add(self._stderr_task)
+        await asyncio.wait(waiting, timeout=EARLY_EXIT_GRACE_SECONDS)
+        code = self._proc.returncode
+        tail = " ".join(" ".join(self._stderr_tail).split())
+        logger.warning(
+            "agy exited before init, code %s. result error: %r. stderr ended: %r",
+            code, vendor_error, tail,
+        )
+        if len(tail) > VENDOR_QUOTE_CHARS:
+            tail = "…" + tail[-VENDOR_QUOTE_CHARS:]
+        if len(vendor_error) > VENDOR_QUOTE_CHARS:
+            vendor_error = vendor_error[:VENDOR_QUOTE_CHARS] + "…"
+        said = vendor_error or tail
+        ended = f" (exit code {code})" if code is not None else ""
+        quoted = f" It said: {said.rstrip('.')}." if said else ""
+        # Read from the vendor's prose, so it only picks our words around the
+        # quote. What `agy` said is there either way.
+        if "authentication" in said.lower():
+            return (
+                f"agy could not sign in, so it stopped before starting{ended}."
+                f"{quoted} Run agy in a terminal to sign in, then try again."
+            )
+        return f"agy exited before sending its init frame{ended}.{quoted}"
+
     async def _drain_stderr(self) -> None:
+        # Held here, because `close` clears `_proc` while this still reads.
+        stderr = self._proc.stderr
         try:
             while True:
-                line = await self._proc.stderr.readline()
+                line = await stderr.readline()
                 if not line:
                     return
-                logger.debug("agy stderr: %s", line.decode("utf-8").rstrip())
+                text = line.decode("utf-8", "replace").rstrip()
+                if text:
+                    self._stderr_tail.append(text)
+                logger.debug("agy stderr: %s", text)
         except Exception:  # noqa: BLE001 - draining must not kill a turn
             logger.debug("agy stderr drain ended", exc_info=True)
 
