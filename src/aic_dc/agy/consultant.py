@@ -94,13 +94,14 @@ Governing spec: ``specs5/plan-ag/`` — AG-16, AG-7, AG-13, AG-5, AG-R-3.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import logging
 import os
 import re
 import shutil
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -179,9 +180,10 @@ SLOW_MODEL_TIMEOUT_SECONDS = 1200.0
 #:
 #: Matched on the name rather than listed exactly, because effort is baked
 #: into the name on this surface and every Argon tier should get the
-#: longer bound. ``-high`` alone is deliberately *not* a marker: the
-#: pinned default is ``gemini-3.8-flash-high``, and 180s is what that
-#: model was measured against.
+#: longer bound. ``-high`` alone is deliberately *not* a marker: 180s was
+#: measured against ``gemini-3.8-flash-high``, the pin until 2026-12-31.
+#: The pin since then, ``gemini-4-hydrogen-high``, keeps that bound, and
+#: how long it can stay silent on a large prompt has not been measured.
 SLOW_MODEL_MARKERS = ("argon",)
 
 #: The most one consultation may run, however steadily it is sending.
@@ -244,7 +246,14 @@ def timeout_for_model(model: str | None) -> float:
 #: ``None`` still means "agy's own default" and remains the escape hatch:
 #: the parameter is not removed, so a caller or a future config key can
 #: hand back the inherited behaviour without touching this module.
-DEFAULT_MODEL = "gemini-3.8-flash-high"
+#:
+#: **Raised from ``gemini-3.8-flash-high`` on 2026-12-31**, at the user's
+#: decision, because ``agy`` 1.6.6 no longer offers that model and exits
+#: before ``init`` when asked for it
+#: ([AG-R-40](../../../specs5/plan-ag/risks.md#ag-r-40)). A pinned name
+#: goes stale whenever the vendor retires a model; ``agy models`` lists
+#: what is offered now.
+DEFAULT_MODEL = "gemini-4-hydrogen-high"
 
 #: Tool names allowed under every consultation policy.
 #:
@@ -501,6 +510,22 @@ def _empty_answer_reason(translator: Any) -> str:
             f"answer as evidence that nothing happened.{note}"
         )
     return f"{opening}{note}"
+
+
+@contextlib.contextmanager
+def _naming_the_kept_root(config_root: Path) -> Iterator[None]:
+    """Add to a failure where its working files are.
+
+    For use inside ``roots.ephemeral(..., keep_on_error=True)``, which keeps
+    the root but tells only the log.
+    """
+    try:
+        yield
+    except ConsultationError as exc:
+        raise ConsultationError(
+            f"{exc} Its working files are kept at {config_root} "
+            "until the next start."
+        ) from exc
 
 
 def _listed(names: Iterable[str]) -> str:
@@ -858,7 +883,7 @@ class AgyConsultant:
         # the block so it counts as a failure here too.
         model = self._resolve_model()
         with roots.ephemeral(self._config_dir, keep_on_error=True) as config_root:
-            try:
+            with _naming_the_kept_root(config_root):
                 translator, _ = await self._run(
                     prompt,
                     policy=_web_only_or_fail(SECOND_OPINION_POLICY),
@@ -871,11 +896,6 @@ class AgyConsultant:
                 answer = translator.response_text().strip()
                 if not answer:
                     raise ConsultationError(_empty_answer_reason(translator))
-            except ConsultationError as exc:
-                raise ConsultationError(
-                    f"{exc} Its working files are kept at {config_root} "
-                    "until the next start."
-                ) from exc
         return answer
 
     async def generate_image(
@@ -943,7 +963,10 @@ class AgyConsultant:
         # image loop runs on that model too, so a slow model is slow here.
         model = self._resolve_model()
         image_timeout = max(self._image_timeout, self._resolve_timeout(model))
-        with roots.ephemeral(self._config_dir, keep_on_error=True) as config_root:
+        with (
+            roots.ephemeral(self._config_dir, keep_on_error=True) as config_root,
+            _naming_the_kept_root(config_root),
+        ):
             translator, frames = await self._run(
                 " ".join(instruction),
                 policy=IMAGE_POLICY,
@@ -1008,7 +1031,7 @@ class AgyConsultant:
             raise ConsultationError(
                 f"Antigravity reported generating an image named "
                 f"{image_name!r} and it could not be found under "
-                f"{brain / (conversation_id or '?')} (kept for inspection). "
+                f"{brain / (conversation_id or '?')}. "
                 "Its generate_image call reported no error, so either the "
                 "image was never written or it was written somewhere this "
                 "app does not look."

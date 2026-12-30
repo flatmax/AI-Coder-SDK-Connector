@@ -1842,7 +1842,7 @@ class TestTimeoutResolution:
             self.consultant_model = model
             self.consultant_timeout_seconds = timeout
 
-    def test_the_pinned_model_keeps_its_measured_bound(self, tmp_path):
+    def test_the_pinned_model_gets_the_ordinary_bound(self, tmp_path):
         consultant = AgyConsultant(tmp_path)
         assert consultant._resolve_timeout(consultant_mod.DEFAULT_MODEL) == (
             consultant_mod.DEFAULT_TIMEOUT_SECONDS
@@ -1857,7 +1857,7 @@ class TestTimeoutResolution:
         )
 
     def test_high_effort_alone_is_not_slow(self):
-        """The pin is itself `-high`, and 180s was measured against it."""
+        """The pin is itself `-high`, and it gets the ordinary bound."""
         assert consultant_mod.DEFAULT_MODEL.endswith("-high")
         assert consultant_mod.timeout_for_model(consultant_mod.DEFAULT_MODEL) == (
             consultant_mod.DEFAULT_TIMEOUT_SECONDS
@@ -2059,6 +2059,15 @@ class TestAFailedConsultationKeepsItsRoot:
         )
         with pytest.raises(ConsultationError) as raised:
             asyncio.run(consultant.second_opinion("hold, then answer"))
+        (kept,) = self._roots(cfg)
+        assert f"Its working files are kept at {kept}" in str(raised.value)
+
+    def test_a_failed_image_names_its_root_too(self, gated):
+        """The image path kept its root and never said where. AG-R-40."""
+        build, _repo, cfg = gated
+        consultant = build(denied="generate_image", denied_error="no")
+        with pytest.raises(ConsultationError) as raised:
+            asyncio.run(consultant.generate_image("a blue square"))
         (kept,) = self._roots(cfg)
         assert f"Its working files are kept at {kept}" in str(raised.value)
 

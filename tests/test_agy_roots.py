@@ -301,6 +301,59 @@ class TestTheSeed:
         assert not any((cache / name).exists() for name in roots.SEEDED)
 
 
+class TestTheSignInMarker:
+    """AG-R-40: ``agy`` ignores the keyring login in a root without it.
+
+    Measured on 1.6.4 and again on 1.6.6 with two roots that differed only
+    by this empty file: without it ``agy`` exits 1 before ``init``, with it
+    the session starts.
+    """
+
+    @staticmethod
+    def _marker(root):
+        return root / ".gemini" / "antigravity-unified-session"
+
+    def test_a_signed_in_user_gets_a_signed_in_root(self, tmp_path, vendor_install):
+        self._marker(vendor_install).touch()
+        root = roots.prepare(
+            tmp_path / "root", tmp_path / "cfg", source=vendor_install
+        )
+        assert self._marker(root).read_bytes() == b""
+        assert self._marker(root).stat().st_mode & 0o777 == 0o600
+
+    def test_a_consultations_root_gets_it_too(self, tmp_path, vendor_install):
+        self._marker(vendor_install).touch()
+        with roots.ephemeral(tmp_path / "cfg", source=vendor_install) as root:
+            assert self._marker(root).is_file()
+
+    def test_a_user_without_one_does_not_get_one(self, tmp_path, vendor_install):
+        """Its presence is copied, not assumed. An older ``agy`` never made
+        the file, and a machine that never signed in must not claim it did."""
+        root = roots.prepare(
+            tmp_path / "root", tmp_path / "cfg", source=vendor_install
+        )
+        assert not self._marker(root).exists()
+
+    def test_only_its_presence_is_copied(self, tmp_path, vendor_install):
+        """The file is empty today. If the vendor ever puts something in it,
+        that is the user's and does not belong in a kept root."""
+        self._marker(vendor_install).write_text("a secret", encoding="utf-8")
+        root = roots.prepare(
+            tmp_path / "root", tmp_path / "cfg", source=vendor_install
+        )
+        assert self._marker(root).read_bytes() == b""
+
+    def test_the_stable_root_picks_it_up_at_the_next_start(
+        self, tmp_path, vendor_install
+    ):
+        """The master root outlives an upgrade, so it is checked every time."""
+        cfg = tmp_path / "cfg"
+        root = roots.prepare(tmp_path / "root", cfg, source=vendor_install)
+        self._marker(vendor_install).touch()
+        roots.prepare(root, cfg, source=vendor_install)
+        assert self._marker(root).is_file()
+
+
 class TestAConsultationsRoot:
     """One per consultation, removed in a ``finally``."""
 

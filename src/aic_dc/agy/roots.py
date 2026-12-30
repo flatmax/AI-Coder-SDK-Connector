@@ -111,6 +111,12 @@ ROOTS_DIR = "agy-roots"
 #: the whole 17 MB.
 SEEDED = ("bin", "builtin")
 
+#: An empty file in :data:`VENDOR_DIR` that tells ``agy`` the login in the OS
+#: keyring is the one to use. Without it, a build from 1.6.4 on does not look
+#: in the keyring at all and exits before its ``init`` frame. See
+#: :func:`mark_signed_in`.
+SIGN_IN_MARKER = "antigravity-unified-session"
+
 #: The environment ``agy`` is spawned with — this list and nothing else,
 #: plus ``HOME``. An allowlist rather than a blocklist because the set of
 #: credentials that must not leak into another vendor's agent is open
@@ -438,14 +444,47 @@ def seed(
     return linked
 
 
+def mark_signed_in(root: Path | str, *, source: Path | str | None = None) -> bool:
+    """Carry the user's :data:`SIGN_IN_MARKER` into ``root``, if they have one.
+
+    Returns whether ``root`` has it. The login itself is in the OS keyring,
+    which :data:`PASSTHROUGH` already lets ``agy`` reach; this file is what
+    makes it look there. Measured on 1.6.4 and 1.6.6, with roots that differed
+    only by this file: without it, *"silent auth failed"* and exit 1, with it,
+    *"authenticated via keyring"* and an ``init`` frame
+    ([AG-R-40](../../../specs5/plan-ag/risks.md#ag-r-40)).
+
+    **Its presence is copied, never its content, and never invented.** The
+    file is empty today; anything a later build puts in it is the user's, and
+    a failed consultation's root is kept on disk. A machine without the file
+    either never signed in or runs an ``agy`` that does not know it.
+
+    A failure is logged and not raised: ``agy`` then says that it could not
+    sign in, which :meth:`~aic_dc.agy.session.AgySession.start` reports.
+    """
+    target = Path(root) / VENDOR_DIR / SIGN_IN_MARKER
+    origin = Path(source) if source is not None else user_root()
+    if target.exists():
+        return True
+    if not (origin / VENDOR_DIR / SIGN_IN_MARKER).exists():
+        return False
+    try:
+        target.touch(mode=0o600)
+    except OSError as exc:
+        logger.warning("Could not mark %s as signed in: %s", root, exc)
+        return False
+    return True
+
+
 def prepare(
     root: Path | str, config_dir: Path | str, *, source: Path | str | None = None
 ) -> Path:
-    """Make ``root`` exist, seeded and ready to be spawned against."""
+    """Make ``root`` exist, seeded, signed in and ready to be spawned against."""
     root = Path(root)
     vendor_dir(root).mkdir(parents=True, exist_ok=True)
     hooks_file(root).parent.mkdir(parents=True, exist_ok=True)
     seed(root, config_dir, source=source)
+    mark_signed_in(root, source=source)
     return root
 
 

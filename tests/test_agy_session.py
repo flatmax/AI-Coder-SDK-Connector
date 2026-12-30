@@ -287,6 +287,113 @@ class TestTheHandshake:
         assert first == second == CONV
 
 
+class TestAnExitBeforeInit:
+    """The reason used to be logged at debug and dropped. AG-R-40."""
+
+    @staticmethod
+    def _start(tmp_path, body):
+        """Start a session on a fake ``agy`` running ``body``; the error."""
+        fake = tmp_path / "fake_agy.py"
+        fake.write_text(textwrap.dedent(body), encoding="utf-8")
+        launcher = tmp_path / "agy"
+        launcher.write_text(
+            f"#!/bin/sh\nexec {sys.executable} {fake}\n", encoding="utf-8"
+        )
+        launcher.chmod(0o755)
+        server = AgyGateServer(
+            tmp_path / "g.sock",
+            gate=AntigravityPermissionGate(
+                tmp_path, broadcast=lambda e: None,
+                localhost_available=lambda: True, config_dir=tmp_path / "cfg",
+            ),
+            config_dir=tmp_path / "cfg",
+        )
+        session = AgySession(tmp_path, gate=server, executable=str(launcher))
+
+        async def go():
+            with pytest.raises(RuntimeError) as caught:
+                await session.start()
+            started = session.started
+            await session.close()
+            return str(caught.value), started
+
+        return asyncio.run(go())
+
+    def test_a_failed_sign_in_is_named(self, tmp_path):
+        """The two streams exactly as 1.6.6 wrote them on 2026-12-31."""
+        message, started = self._start(
+            tmp_path,
+            """
+            import json, sys
+            print(json.dumps({"event": "result", "result": {
+                "conversation_id": "", "status": "ERROR", "response": "",
+                "error": "authentication failed or timed out"}}), flush=True)
+            sys.stderr.write(
+                "Error: authentication required. Run 'agy login' or 'agy' to "
+                "log in, then retry.\\n"
+                "error: authentication failed or timed out\\n")
+            sys.exit(1)
+            """,
+        )
+        assert "could not sign in" in message
+        assert "exit code 1" in message
+        assert "authentication failed or timed out" in message
+        assert "Run agy in a terminal" in message
+        # The consultant cuts an error at 400 characters.
+        assert len(message) < 400
+        assert started is False, "a dead process must not look started"
+
+    def test_a_refused_model_is_named_and_not_the_list_after_it(self, tmp_path):
+        """Also as 1.6.6 wrote it. The reason is the first line and the end
+        is the whole model list, so quoting the end of stderr hid it."""
+        message, _started = self._start(
+            tmp_path,
+            """
+            import json, sys
+            error = ("invalid model selection: model gemini-old is not "
+                     "recognized\\nAvailable models:\\n"
+                     + "\\n".join(f"  Gemini {n}" for n in range(40)))
+            print(json.dumps({"event": "result", "result": {
+                "status": "ERROR", "error": error}}), flush=True)
+            sys.stderr.write("error: " + error + "\\n")
+            sys.exit(1)
+            """,
+        )
+        assert "model gemini-old is not recognized" in message
+        assert "Gemini 39" not in message
+
+    def test_any_other_exit_quotes_the_end_of_stderr(self, tmp_path):
+        message, _started = self._start(
+            tmp_path,
+            """
+            import sys
+            sys.stderr.write("agy: starting\\n" * 200)
+            sys.stderr.write("--model gemini-3.7-flash requires --effort\\n")
+            sys.exit(2)
+            """,
+        )
+        assert "before sending its init frame" in message
+        assert "exit code 2" in message
+        assert "requires --effort" in message
+        assert "sign in" not in message
+        assert len(message) < 400
+
+    def test_the_result_frame_answers_when_stderr_is_silent(self, tmp_path):
+        message, _started = self._start(
+            tmp_path,
+            """
+            import json
+            print(json.dumps({"event": "result", "result": {
+                "status": "ERROR", "error": "quota exhausted"}}), flush=True)
+            """,
+        )
+        assert "quota exhausted" in message
+
+    def test_a_silent_exit_still_reports_its_code(self, tmp_path):
+        message, _started = self._start(tmp_path, "raise SystemExit(3)")
+        assert "exit code 3" in message
+
+
 class TestATurn:
     def test_the_stream_becomes_browser_events(self, wired):
         session, _server, _cfg, _events = wired
